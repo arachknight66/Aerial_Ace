@@ -77,7 +77,7 @@ export class Sound {
       if (e.entity === p) this.burst({ freq: 900, end: 90, dur: 0.3, gain: 0.6 });
       else if (e.by === 'us') this.tone(1250, 0.035, 0.05, 'triangle');
     } else if (type === 'flares') { if (e.entity === p) for (let i = 0; i < 4; i++) this.burst({ freq: 2400, end: 400, dur: 0.18, gain: 0.25, delay: i * 0.07 }); }
-    else if (type === 'dry') this.tone(170, 0.09, 0.08);
+    else if (type === 'dry' || type === 'nolock') this.tone(170, 0.09, 0.08);
     else if (type === 'kill' && e.points) { this.tone(660, 0.09, 0.06, 'triangle'); this.tone(990, 0.16, 0.06, 'triangle', 0.09); }
     else if (type === 'radio') { this.burst({ freq: 2600, end: 1800, dur: 0.1, gain: 0.1, type: 'bandpass' }); this.tone(1050, 0.05, 0.025, 'sine', 0.08); }
     else if (type === 'resupply' || type === 'won') [523, 659, 784].forEach((f, i) => this.tone(f, 0.16, 0.05, 'triangle', i * 0.1));

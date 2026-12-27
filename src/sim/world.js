@@ -82,7 +82,7 @@ export class World {
         id: nextId++, kind: isAce ? 'ace' : 'fighter', side: 'them', alive: true, dying: 0,
         name: isAce ? 'VARG' : 'BANDIT', hp: isAce ? 230 : 55, radius: 11, gunTimer: 0,
       });
-      e.pilot = new Pilot(e, this, { ace: isAce });
+      e.pilot = new Pilot(e, this, { ace: isAce, slot: i });
       this.enemies.push(e);
       this.emit('spawn', { entity: e });
     }
@@ -241,6 +241,19 @@ export class World {
     if (pick !== p.target) { p.target = pick; p.lock = 0; }
   }
 
+  /** Simple controls: whatever the nose is pointed at becomes the target. */
+  autoTarget() {
+    const p = this.player;
+    let best = null, least = 0.45;
+    for (const e of this.candidates()) {
+      rel.subVectors(e.pos, p.pos); const range = rel.length();
+      if (range > PLAYER.lockRange * 1.3) continue;
+      const off = Math.acos(Math.min(1, Math.max(-1, rel.dot(p.forward) / range))) * (e.isGround ? 1.5 : 1) - (e === p.target ? 0.12 : 0);
+      if (off < least) { least = off; best = e; }
+    }
+    if (best && best !== p.target) { p.target = best; p.lock = 0; }
+  }
+
   // ---------------------------------------------------------------- stepping
 
   step(dt, input = {}) {
@@ -269,7 +282,8 @@ export class World {
     if (p.pos.y - surfaceAt(p.pos.x, p.pos.z) < 3) { this.crash = true; p.hp = 0; this.kill(p, 'terrain'); return; }
 
     if (!p.target || !p.target.alive || p.target.pos.distanceTo(p.pos) > 10000) this.cycleTarget(true);
-    if (input.nextTarget) this.cycleTarget();
+    if (input.nextTarget) { this.cycleTarget(); this.chosen = this.time + 6; }
+    else if (input.auto && this.time > (this.chosen ?? 0) && !input.gun) this.autoTarget();
 
     const t = p.target;
     let inCone = false;
@@ -285,21 +299,42 @@ export class World {
     if (input.missile) {
       const rail = p.rails.findIndex((r) => r <= 0);
       if (p.missiles <= 0 || rail < 0) this.emit('dry');
+      else if (input.auto && p.lock < 1) this.emit('nolock');
       else {
         p.rails[rail] = PLAYER.railReload; p.missiles--;
         this.launch(p, p.lock >= 1 ? t : null, 'player');
       }
     }
-    if (input.flare && p.flareCool <= 0) {
+    const save = input.auto && this.diff.autoFlares && p.flareCount > 0 && p.flareCool <= 0 && this.incomingFor(p, 1100); // Cadet has help
+    if ((input.flare || save) && p.flareCool <= 0) {
       if (p.flareCount > 0) { p.flareCount--; p.flareCool = 1; this.dropFlares(p); } else this.emit('dry');
     }
   }
 
+  /** The attack goes to whoever is best placed: close, and out of the player's sight. Current attackers keep a small edge. */
+  pickAttackers() {
+    const p = this.player;
+    const cost = new Map(this.livingEnemies.map((e) => {
+      rel.subVectors(e.pos, p.pos); const d = rel.length();
+      const seen = rel.dot(p.forward) / (d || 1);
+      return [e, d * (1 + 0.45 * seen) * (e.pressing ? 0.75 : 1) + (e.pilot.state === 'evade' || e.pilot.state === 'regroup' ? 4000 : 0)];
+    }));
+    const list = [...cost.keys()].sort((m, n) => cost.get(m) - cost.get(n)).slice(0, this.diff.attackers);
+    for (const e of cost.keys()) e.pressing = list.includes(e);
+    return list;
+  }
+
+  /** A pilot with the player on its tail says so; you hear the team react. */
+  callForHelp(e) {
+    if (this.livingEnemies.length < 2 || this.time < (this.helpAt ?? 0)) return;
+    this.helpAt = this.time + 16;
+    const lines = e.kind === 'ace' ? ['Good. Stay on me. Look at nothing else.'] : ['He is on my tail. Get him off me.', 'Breaking. Take him from the side.', 'Cannot shake him. Cover me.'];
+    this.emit('radio', { who: e.name, text: lines[Math.floor(this.rng() * lines.length)] });
+  }
+
   stepEnemies(dt) {
     const p = this.player;
-    const pressing = this.livingEnemies
-      .sort((m, n) => m.pos.distanceToSquared(p.pos) - n.pos.distanceToSquared(p.pos))
-      .slice(0, this.diff.attackers);
+    const pressing = this.pickAttackers();
     for (const e of this.enemies) if (e.kind === 'ace' && e.alive && !pressing.includes(e)) pressing.push(e);
 
     for (const e of this.enemies) {

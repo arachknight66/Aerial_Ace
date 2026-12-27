@@ -8,7 +8,9 @@ import { Particles, Ribbon } from './effects.js';
 import { FX_LAYER, JetVapour, vapourNoise, weatherMap, WorldPass } from './vapour.js';
 import { buildGround } from './models.js';
 import { buildJet, buildMissile, prepareJets } from './jets.js';
-import { surfaceAt } from '../sim/terrain.js';
+import { MotionBlurPass, LensPass } from './lens.js';
+import { Swarm, SPARK, EMBER, SPRAY, DUST } from './swarm.js';
+import { heightAt, surfaceAt } from '../sim/terrain.js';
 
 const rnd = (a = 1) => (Math.random() - 0.5) * 2 * a;
 const v = new THREE.Vector3(), w = new THREE.Vector3(), q = new THREE.Quaternion(), m4 = new THREE.Matrix4();
@@ -44,11 +46,14 @@ export class Stage {
     addEventListener('resize', () => this.resize());
   }
 
+  set motionBlur(on) { this.wantBlur = on; if (this.blur) this.blur.enabled = on; }
+  get motionBlur() { return this.wantBlur; }
+
   setQuality(quality) {
     this.quality = quality; this.sharpness = 1; this.pace = { time: 0, frames: 0 };
     this.env.setQuality(quality);
     for (const view of this.views.values()) { view.vapour?.dispose(); view.vapour = null; }
-    this.worldPass?.dispose(); this.composer?.dispose();
+    this.worldPass?.dispose(); this.blur?.dispose(); this.lens?.dispose(); this.composer?.dispose();
     this.composer = this.worldPass = null;
     this.camera.layers.enableAll();
     if (quality !== 'low') {
@@ -56,12 +61,18 @@ export class Stage {
       this.composer = new EffectComposer(this.renderer, rt);
       this.noise ??= vapourNoise();
       const high = quality === 'high';
-      this.worldPass = new WorldPass(this.scene, this.camera, this.noise, { steps: high ? 56 : 34, height: high ? 432 : 270, samples: high ? 4 : 2 });
+      this.worldPass = new WorldPass(this.scene, this.camera, this.noise, { steps: high ? 52 : 32, height: high ? 432 : 270, samples: high ? 4 : 2, occlusion: true });
       this.composer.addPass(this.worldPass);
+      this.blur = new MotionBlurPass(this.worldPass, high ? 12 : 7); this.blur.enabled = this.motionBlur !== false;
+      this.composer.addPass(this.blur);
+      this.swarm ??= new Swarm(this.scene, this.renderer, this.env.ocean.shore);
       this.bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.32, 0.55, 1.15);
       this.composer.addPass(this.bloom);
+      this.lens = new LensPass(this.worldPass);
+      this.composer.addPass(this.lens);
       this.composer.addPass(new OutputPass());
     }
+    if (this.swarm) this.swarm.mesh.visible = quality !== 'low';
     this.resize();
   }
 
@@ -80,7 +91,9 @@ export class Stage {
   keepPace(dt) {
     const p = this.pace; p.time += dt; p.frames++;
     if (p.time < 2.5) return;
-    if (this.adaptive !== false && p.time / p.frames > 1 / 45 && this.sharpness > 0.5) { this.sharpness = Math.max(0.5, this.sharpness * 0.85); this.resize(); }
+    const slow = p.time / p.frames;
+    if (this.adaptive !== false && this.sharpness <= 0.5 && slow > 1 / 32) this.struggling = (this.struggling ?? 0) + 1;
+    if (this.adaptive !== false && slow > 1 / 45 && this.sharpness > 0.5) { this.sharpness = Math.max(0.5, this.sharpness * 0.85); this.resize(); }
     this.pace = { time: 0, frames: 0 };
   }
 
@@ -90,7 +103,7 @@ export class Stage {
     for (const x of this.missiles.values()) this.scene.remove(x);
     this.views.clear(); this.missiles.clear();
     this.fx.p.forEach((p) => { p.life = 0; });
-    this.world = world;
+    this.world = world; this.worldPass?.forget(); if (this.blur) this.blur.primed = false;
     this.camQuat.copy(world.player.quat);
     world.on((type, e) => this.onEvent(type, e));
   }
@@ -107,6 +120,7 @@ export class Stage {
       const d = e.pos.distanceTo(this.camera.position);
       fx.explosion(e.pos, e.size, e.ground, d < 110 && this.world.player.alive);
       this.shake = Math.max(this.shake, Math.min(1.6, (e.size * 160) / (d + 60)));
+      if (d < 6000) this.debris(e);
     } else if (type === 'spark') {
       for (let i = 0; i < 5; i++) fx.add(e.pos, v.copy(e.entity.vel).add(w.set(rnd(40), rnd(40), rnd(40))), { life: 0.25 + Math.random() * 0.2, size: 3, color: [6, 4, 1.6], fire: 1 });
       fx.add(e.pos, v.copy(e.entity.vel).multiplyScalar(0.6), { life: 0.9, size: 4, grow: 9, color: [0.4, 0.4, 0.4], alpha: 0.5 });
@@ -120,6 +134,23 @@ export class Stage {
     } else if (type === 'hit' && e.entity === this.world.player) {
       this.shake = Math.max(this.shake, Math.min(1.5, 0.25 + e.amount / 30));
     }
+  }
+
+  /** GPU particles for a blast: hot fragments, embers that ride the hot air, and whatever the ground gives up. */
+  debris({ pos, size, ground }) {
+    const s = this.swarm; if (!s || !this.composer) return;
+    const n = Math.min(3, size + 0.4), still = w.set(0, ground ? 26 : 4, 0);
+    s.emit(SPARK, pos, still, Math.round(210 * n), 75 + 25 * n, 2.6); s.emit(EMBER, pos, still, Math.round(170 * n), 26 + 10 * n, 4.5);
+    if (ground) { const sea = heightAt(pos.x, pos.z) < 0; s.emit(sea ? SPRAY : DUST, pos, w.set(0, sea ? 38 : 22, 0), Math.round(320 * n), sea ? 24 : 30, sea ? 4 : 5); }
+  }
+
+  /** A jet's pressure field lifts water or dust when it passes very low. */
+  wash(ac, dt) {
+    if (!this.swarm || !this.composer || !ac.alive || ac.pos.distanceTo(this.camera.position) > 2500) return;
+    const low = ac.pos.y - surfaceAt(ac.pos.x, ac.pos.z); if (low > 34) return;
+    const wet = heightAt(ac.pos.x, ac.pos.z) < 0, n = Math.round((1 - low / 34) * 900 * dt + 2);
+    v.copy(ac.pos).addScaledVector(ac.forward, -14); v.y -= low - 0.6;
+    this.swarm.emit(wet ? SPRAY : DUST, v, w.copy(ac.vel).multiplyScalar(0.1).setY(wet ? 13 : 7), n, 9, 2.4);
   }
 
   jetView(ac) {
@@ -153,6 +184,7 @@ export class Stage {
       r.mesh.visible = obj.visible || ac !== this.world.player;
       r.update(dt, v, strength, this.camera);
     });
+    this.wash(ac, dt);
     const max = ac.kind === 'ace' ? 230 : ac.kind === 'player' ? 100 : 55;
     if (ac.alive && ac.hp < max * 0.5) {
       view.puff += dt * 45;
@@ -233,6 +265,18 @@ export class Stage {
     this.tracers.instanceMatrix.needsUpdate = true; this.tracers.instanceColor.needsUpdate = true;
   }
 
+  /** Aircraft near the camera and where each was last frame, for motion blur. */
+  movers() {
+    const list = [];
+    for (const [id, view] of this.views) {
+      if (!view.ribbons) continue;
+      const matrix = view.obj.matrixWorld.clone(), d = view.obj.position.distanceTo(this.camera.position);
+      if (view.lastMatrix && d < 1500 && view.obj.visible) list.push({ id, matrix, last: view.lastMatrix, radius: 15, d });
+      view.lastMatrix = matrix;
+    }
+    return list.sort((a, b) => a.d - b.d).slice(0, 6);
+  }
+
   /** mode: chase | nose | target | back */
   updateCamera(dt, look, mode) {
     const p = this.world.player, cam = this.camera;
@@ -283,10 +327,14 @@ export class Stage {
     this.sync(dt);
     this.updateCamera(dt, look, mode);
     this.camera.updateMatrixWorld();
-    const s = this.env.sun, f = this.env.fill;
-    this.ambient.setRGB(f.color.r * 0.55 + s.color.r * 0.5, f.color.g * 0.55 + s.color.g * 0.5, f.color.b * 0.55 + s.color.b * 0.5);
+    this.ambient.copy(shared.uSunLight.value).multiplyScalar(0.45).add(shared.uFill.value);
     this.fx.update(dt, this.ambient);
     this.env.update(dt, this.camera, this.world.player.pos, this.world.mode === 'endless' ? 26000 : this.world.progress, budget);
-    if (this.composer) this.composer.render(dt); else this.renderer.render(this.scene, this.camera);
+    if (this.composer) {
+      this.swarm.update(dt);
+      const k = this.renderer.toneMappingExposure; this.bloom.threshold = 0.95 / k; this.lens.threshold.value = k; // what counts as dazzling depends on the adapted eye
+      this.blur.prepare(this.camera, this.movers(), dt);
+      this.composer.render(dt);
+    } else this.renderer.render(this.scene, this.camera);
   }
 }

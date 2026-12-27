@@ -1,8 +1,9 @@
 import { Vector3, Quaternion, Euler } from 'three';
-import { steerToward } from '../sim/autopilot.js';
+import { steerToward, terrainPush } from '../sim/autopilot.js';
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const fwd = new Vector3(), right = new Vector3(), up = new Vector3(), q = new Quaternion(), e = new Euler();
+const LOW_FLYING = { margin: 38, perSecond: 13, ahead: [0.7, 1.5, 2.5], softness: 70 };
 const GAME_KEYS = new Set(['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Slash', 'Quote']);
 
 /** Keyboard, mouse and gamepad, reduced to one set of stick commands. */
@@ -59,8 +60,49 @@ export class Input {
     return out;
   }
 
+  get simple() { return this.settings.scheme !== 'expert'; }
+
   /** Writes the player's stick and returns this frame's discrete actions. */
-  update(player, dt) {
+  update(player, dt) { return this.simple ? this.updateSimple(player, dt) : this.updateExpert(player, dt); }
+
+  /**
+   * Simple controls: say where to go and the jet works out how. Mouse, arrow keys, A/D
+   * and the left stick all move one aim point; banking, levelling, targeting and
+   * staying out of the ground are automatic.
+   */
+  updateSimple(player, dt) {
+    const k = (...codes) => codes.some((c) => this.keys.has(c)), pad = this.pad(), c = player.controls, inv = this.settings.invert ? -1 : 1;
+    const x = clamp((k('KeyD', 'ArrowRight') ? 1 : 0) - (k('KeyA', 'ArrowLeft') ? 1 : 0) + (pad?.x ?? 0), -1, 1);
+    const y = clamp((k('ArrowUp') ? 1 : 0) - (k('ArrowDown') ? 1 : 0) - (pad?.y ?? 0) * 1, -1, 1) * inv;
+    fwd.set(0, 0, -1).applyQuaternion(this.look);
+    let yaw = Math.atan2(-fwd.x, -fwd.z), climb = Math.asin(clamp(fwd.y, -1, 1));
+    if (x || y) {
+      this.byKeys = true;
+      const lead = fwd.angleTo(player.forward) < 0.75 ? 1 : 0.25; // do not run away from a jet still turning
+      yaw -= x * 1.25 * lead * dt; climb += y * 0.95 * lead * dt;
+    } else if (this.byKeys) climb *= Math.exp(-dt * 0.5); // hands off: ease back to level
+    if (this.mouseFlight && (this.dx || this.dy)) {
+      this.byKeys = false;
+      const s = 0.0016 * this.settings.sensitivity;
+      yaw -= (this.dx * s) / Math.max(0.35, Math.cos(climb)); climb -= this.dy * s * inv;
+    }
+    this.dx = this.dy = 0;
+    this.look.setFromEuler(e.set(clamp(climb, -1.35, 1.35), yaw, 0, 'YXZ'));
+    fwd.set(0, 0, -1).applyQuaternion(this.look);
+    this.saving = terrainPush(player, fwd, LOW_FLYING) > 0.25;
+    steerToward(player, fwd);
+    c.burner = k('KeyW', 'ShiftLeft', 'ShiftRight') || pad?.burner ? 1 : 0;
+    c.brake = k('KeyS', 'KeyX') || pad?.brake ? 1 : 0;
+    return {
+      auto: true, gun: k('KeyF') || (this.buttons.has(0) && this.locked) || pad?.gun,
+      missile: this.take('MouseRight', 'KeyE') || pad?.missile, flare: this.take('Space', 'KeyR') || pad?.flare,
+      nextTarget: this.take('KeyT', 'Tab') || pad?.next, view: this.take('KeyV') || pad?.view,
+      track: k('KeyC') || pad?.track, back: k('KeyB'), pause: this.take('KeyP', 'Escape') || pad?.pause,
+    };
+  }
+
+  /** Expert controls: the stick is yours, including the mistakes. */
+  updateExpert(player, dt) {
     const k = (c) => this.keys.has(c), pad = this.pad(), c = player.controls;
     const inv = this.settings.invert ? -1 : 1;
     let pitch = ((k('KeyS') || k('ArrowDown') ? 1 : 0) - (k('KeyW') || k('ArrowUp') ? 1 : 0)) * inv + (pad ? pad.y * inv : 0);

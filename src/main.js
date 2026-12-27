@@ -13,7 +13,7 @@ import { Hud } from './ui/hud.js';
 
 const KEY = 'aerial-ace';
 const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY)) ?? {}; } catch { return {}; } })();
-const settings = { difficulty: 'pilot', mouse: true, invert: false, sensitivity: 1, volume: 0.7, quality: 'high', reached: 0, best: 0, bestWave: 0, ...saved };
+const settings = { difficulty: 'pilot', scheme: 'simple', mouse: true, invert: false, sensitivity: 1, volume: 0.7, quality: 'high', blur: true, reached: 0, best: 0, bestWave: 0, ...saved };
 if (!DIFFICULTY[settings.difficulty]) settings.difficulty = 'pilot';
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch { /* private window: play on */ } };
 
@@ -64,6 +64,7 @@ try { stage = new Stage(canvas, settings.quality); } catch (err) {
   show(el('div', { class: 'screen full' }, el('div', {}, el('h2', {}, 'This browser cannot draw 3D'), el('p', { class: 'lede' }, 'Aerial Ace needs WebGL 2. Turn on hardware acceleration in your browser settings, or open this file in a current Firefox, Chrome or Edge.'))));
   throw err;
 }
+stage.motionBlur = settings.blur;
 const hud = new Hud(document.getElementById('hud'));
 const input = new Input(canvas, settings);
 const sound = new Sound(settings);
@@ -98,6 +99,10 @@ async function play(options) {
   if (settings.mouse) input.lock(); // must happen inside the click
   checkpoint = { sector: options.sector ?? 0, score: options.score ?? 0, kills: options.kills ?? 0 };
   begin({ difficulty: settings.difficulty, ...options });
+  if (stage.struggling >= 3 && settings.quality !== 'low') { // even at half resolution the last sortie was slow: step down
+    settings.quality = settings.quality === 'high' ? 'medium' : 'low'; save(); stage.setQuality(settings.quality); stage.sharpness = 1; stage.resize();
+  }
+  stage.struggling = 0;
   await loading(options.mode === 'endless' ? 'Open Skies' : SECTORS[options.sector ?? 0].name);
   show(); state = 'playing'; input.active = true; endTimer = 0; sound.quiet(false);
   const s = SECTORS[world.sector];
@@ -146,11 +151,15 @@ function finish(won) {
 
 // ------------------------------------------------------------------ screens
 
+const SIMPLE_KEYS = [
+  ['Mouse', 'Point where you want to fly'], ['Left click', 'Shoot'], ['Right click', 'Fire a missile when it says LOCK'], ['Space', 'Drop flares to dodge a missile'],
+  ['W / S', 'Speed up / slow down'], ['Esc', 'Pause'], ['No mouse?', 'Arrows steer, F shoots, E fires'],
+];
 const KEYS = [
   ['Mouse', 'Point where you want to fly'], ['W S  A D', 'Pitch and roll by hand (arrows too)'], ['Q E', 'Rudder'], ['Shift', 'Afterburner'], ['X', 'Air brake'],
   ['Left click, Space', 'Cannon'], ['Right click, F', 'Missile, once locked'], ['R', 'Flares'], ['T, Tab', 'Next target'], ['C', 'Hold to watch the target'], ['V', 'Chase or nose view'], ['B', 'Hold to look back'], ['M', 'Mouse or keyboard flight'], ['P, Esc', 'Pause'], ...(desktop ? [['F11', 'Full screen or window']] : []),
 ];
-const controls = () => el('dl', { class: 'keys lede', style: 'max-width:none' }, KEYS.map(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
+const controls = () => el('dl', { class: 'keys lede', style: 'max-width:none' }, (input.simple ? SIMPLE_KEYS : KEYS).flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
 
 function choice(label, key, values, after) {
   const set = el('fieldset', { class: 'pick' }, el('legend', {}, label));
@@ -165,13 +174,14 @@ function choice(label, key, values, after) {
 
 function options(back) {
   const range = (label, key, min, max, after) => el('label', { class: 'row' }, label, el('input', { type: 'range', min, max, step: 0.05, value: settings[key], oninput: (e) => { settings[key] = Number(e.target.value); save(); after?.(); } }));
-  const check = (label, key) => el('label', { class: 'row' }, label, el('input', { type: 'checkbox', checked: settings[key], onchange: (e) => { settings[key] = e.target.checked; save(); } }));
+  const check = (label, key, after) => el('label', { class: 'row' }, label, el('input', { type: 'checkbox', checked: settings[key], onchange: (e) => { settings[key] = e.target.checked; save(); after?.(); } }));
   show(el('div', { class: 'screen full' },
     el('div', {}, el('h2', {}, 'Settings'), el('div', { class: 'lede' },
+      choice('Controls', 'scheme', [['simple', 'Simple'], ['expert', 'Expert']]),
       choice('Graphics', 'quality', [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], () => stage.setQuality(settings.quality)),
       range('Volume', 'volume', 0, 1, () => sound.setVolume()), range('Mouse sensitivity', 'sensitivity', 0.3, 2.5),
-      check('Fly with the mouse', 'mouse'), check('Invert pitch', 'invert')),
-    el('p', { class: 'note' }, 'If the game stutters, choose Medium or Low graphics. A gamepad works too: left stick flies, triggers are throttle and brake.')),
+      check('Motion blur', 'blur', () => { stage.motionBlur = settings.blur; }), check('Fly with the mouse', 'mouse'), check('Invert pitch', 'invert')),
+    el('p', { class: 'note' }, 'If the game stutters, choose Medium or Low graphics. Expert controls give you the stick itself: pitch, roll and rudder. A gamepad works too: left stick flies, triggers are throttle and brake.')),
     el('div', { class: 'menu' }, act('Back', back, true))));
 }
 
@@ -220,6 +230,7 @@ function demoFlight(dt) { // the menu backdrop cruises the coast on autopilot
 function updateAlerts() {
   const p = world.player, m = world.incomingFor(p, 5000);
   alerts.missile = Boolean(m); alerts.missileRange = m ? m.pos.distanceTo(p.pos) : 0;
+  alerts.simple = input.simple;
   alerts.tracking = Boolean(world.samTracking);
   alerts.pullUp = false;
   for (const t of [1, 1.9, 2.8]) if (p.pos.y + p.vel.y * t < surfaceAt(p.pos.x + p.vel.x * t, p.pos.z + p.vel.z * t) + 8) alerts.pullUp = true;
@@ -234,12 +245,12 @@ function advance(dt) {
     cmd = input.update(p, dt);
     if (cmd.pause) { pause(); return; }
     if (cmd.view) view = view === 'chase' ? 'nose' : 'chase';
-    if (cmd.mouseToggle) { settings.mouse = !settings.mouse; save(); if (settings.mouse) input.lock(); else document.exitPointerLock?.(); hud.announce(settings.mouse ? 'Mouse flight' : 'Keyboard flight', settings.mouse ? 'The jet follows your aim. Click if the pointer is free.' : 'W and S pitch, A and D roll.'); }
+    if (cmd.mouseToggle && !input.simple) { settings.mouse = !settings.mouse; save(); if (settings.mouse) input.lock(); else document.exitPointerLock?.(); hud.announce(settings.mouse ? 'Mouse flight' : 'Keyboard flight', settings.mouse ? 'The jet follows your aim. Click if the pointer is free.' : 'W and S pitch, A and D roll.'); }
   }
   const mode = cmd.back ? 'back' : cmd.track ? 'target' : view;
   for (let i = 0; i < steps; i++) {
     world.step(h, cmd);
-    cmd = { gun: cmd.gun }; // one-shot actions apply to the first substep only
+    cmd = { gun: cmd.gun, auto: cmd.auto }; // one-shot actions apply to the first substep only
   }
   updateAlerts();
   sound.update(dt, world, alerts);

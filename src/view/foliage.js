@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { heightAt, noise, AIRFIELD } from '../sim/terrain.js';
+import { heightAt, noise, AIRFIELD, TOWNS, TOWN_HALF } from '../sim/terrain.js';
+import { CELL } from '../sim/town.js';
 import { shared, SKY_FN } from './atmosphere.js';
 
 // Trees are grown, not modelled: a branching rule per species produces the mesh,
@@ -9,6 +10,7 @@ import { shared, SKY_FN } from './atmosphere.js';
 
 const NEAR = 320, CAP = 520, SPECIES = 4;
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const inPark = (t, x, z) => t.plan.cells[Math.floor((z + t.s + TOWN_HALF) / CELL)]?.[Math.floor((x - t.x + TOWN_HALF) / CELL)]?.kind === 'park';
 const seeded = (s) => () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
 
 /** Sheet with four cells: needle spray, leaf cluster, dark bark, birch bark. */
@@ -97,7 +99,7 @@ const LIGHT = /* glsl */`
   vec3 leafLight(vec3 albedo, vec3 n, vec3 v, float open) {
     float nl = dot(n, uSunDir), wrap = max(0.0, nl * 0.7 + 0.3);
     float through = pow(max(dot(-v, uSunDir), 0.0), 3.0) * 0.8 + max(0.0, -nl) * 0.3; // sunlight passing through leaves
-    return albedo * (uSunLight * (wrap + through * vec3(1.0, 0.95, 0.45)) + uFill * (0.55 + 0.45 * n.y)) * mix(0.42, 1.0, open);
+    return albedo * (uSunLight * (wrap + through * vec3(1.0, 0.95, 0.45)) + skyLight(n)) * mix(0.42, 1.0, open);
   }`;
 
 export class Foliage {
@@ -184,8 +186,10 @@ export class Foliage {
       if (i % 220 === 219) yield;
       const x = (tx + r()) * size, z = (tz + r()) * size, a = r(), b = r(), c = r(), e = r();
       const wood = noise(x / 640 + 50, z / 640) * 0.8 + noise(x / 130, z / 130 + 9) * 0.2, thin = wood < 0.47 + b * 0.05;
-      if (thin && a > 0.05) continue;
+      if (thin && a > 0.05 && !TOWNS.some((q) => Math.max(Math.abs(x - q.x), Math.abs(z + q.s)) < TOWN_HALF)) continue;
       if (Math.abs(x - AIRFIELD.x - 900) < AIRFIELD.halfWidth + 60 && Math.abs(-z - AIRFIELD.s) < AIRFIELD.halfLength + 60) continue;
+      const town = TOWNS.find((q) => Math.max(Math.abs(x - q.x), Math.abs(z + q.s)) < TOWN_HALF + 25);
+      if (town && !inPark(town, x, z)) continue;
       const h = heightAt(x, z);
       if (h < 5 || h > 660 + a * 120 || Math.abs(heightAt(x + 8, z) - h) > 7.5) continue;
       const alpine = h > 380, grove = noise(x / 310 + 11, z / 310) > 0.6;

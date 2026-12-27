@@ -13,12 +13,13 @@ const assert = require('node:assert');
   page.on('request', (r) => { if (!/^(file|data|blob):/.test(r.url())) external.push(r.url()); });
   await page.addInitScript(() => localStorage.setItem('aerial-ace', JSON.stringify({ quality: 'low', ...JSON.parse(localStorage.getItem('aerial-ace') ?? '{}') })));
   await page.goto(`file://${path.resolve(__dirname, '../dist/aerial-ace.html')}#test`);
-  const until = (state) => page.waitForFunction((s) => aerialAce.state === s, state, { timeout: 45000 });
+  const until = (state) => page.waitForFunction((s) => window.aerialAce?.state === s, state, { timeout: 45000 });
   const get = (fn) => page.evaluate(fn);
   const ok = (name) => console.log(`ok  ${name}`);
 
   await until('menu');
   await page.getByRole('button', { name: 'Controls and tactics' }).click();
+  await page.getByText('Shoot', { exact: true }).waitFor(); assert.ok(!(await page.locator('#ui').innerText()).includes('[object'));
   await page.getByRole('button', { name: 'Back' }).click();
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Back' }).click();
@@ -35,8 +36,9 @@ const assert = require('node:assert');
   ok('mouse aim turns the jet right');
 
   await page.mouse.down(); await page.waitForFunction(() => aerialAce.world.player.gunAmmo < 900); await page.mouse.up();
-  await page.mouse.click(800, 270, { button: 'right' }); await page.waitForFunction(() => aerialAce.world.player.missiles === 15);
-  await page.keyboard.press('KeyR'); await page.waitForFunction(() => aerialAce.world.player.flareCount === 7);
+  await page.mouse.click(800, 270, { button: 'right' }); await page.waitForTimeout(300);
+  assert.equal(await get(() => aerialAce.world.player.missiles), 16); // simple controls hold fire until there is a lock
+  await page.keyboard.press('Space'); await page.waitForFunction(() => aerialAce.world.player.flareCount === 7);
   await page.keyboard.press('KeyV'); await page.waitForFunction(() => aerialAce.view === 'nose'); await page.keyboard.press('KeyV');
   ok('cannon, missile, flares, view');
 
@@ -46,10 +48,17 @@ const assert = require('node:assert');
   await page.getByRole('button', { name: 'Resume' }).click(); await until('playing');
   ok('pause freezes the world and resumes');
 
+  await page.keyboard.down('ArrowLeft'); await page.waitForFunction(() => aerialAce.world.player.right.y > 0.25, null, { timeout: 15000 }); await page.keyboard.up('ArrowLeft');
+  await get(() => { const p = aerialAce.world.player; p.pos.y = 3500; });
+  await page.waitForFunction(() => Math.abs(aerialAce.world.player.right.y) < 0.08 && Math.abs(aerialAce.world.player.forward.y) < 0.15, null, { timeout: 30000 });
+  ok('simple controls: one key turns, letting go levels out');
+
+  await get(() => { aerialAce.settings.scheme = 'expert'; });
+  await page.mouse.click(800, 270, { button: 'right' }); await page.waitForFunction(() => aerialAce.world.player.missiles === 15);
   await page.keyboard.press('KeyM'); await page.waitForFunction(() => !aerialAce.settings.mouse);
   await get(() => { aerialAce.world.player.quat.identity(); aerialAce.world.player.updateAxes(); });
   await page.keyboard.down('KeyD'); await page.waitForFunction(() => aerialAce.world.player.right.y < -0.3, null, { timeout: 15000 }); await page.keyboard.up('KeyD');
-  ok('keyboard roll');
+  ok('expert controls: missile without a lock, keyboard roll');
 
   await get(() => { const p = aerialAce.world.player; p.pos.z = -9100; p.pos.y = 1800; });
   await page.waitForFunction(() => aerialAce.world.sector === 1);
@@ -73,9 +82,18 @@ const assert = require('node:assert');
 
   for (const quality of ['medium', 'high', 'low']) { // software rendering is slow, so a couple of frames each
     await page.evaluate((q) => { const s = aerialAce.stage; s.setQuality(q); s.adaptive = false; s.renderer.setPixelRatio(0.4); s.composer?.setPixelRatio(0.4); aerialAce.f0 = s.renderer.info.render.frame; }, quality);
-    await page.waitForFunction(() => aerialAce.stage.renderer.info.render.frame > aerialAce.f0 + 40, null, { timeout: 60000, polling: 250 });
+    await page.waitForFunction(() => aerialAce.stage.renderer.info.render.frame > aerialAce.f0 + 90, null, { timeout: 60000, polling: 250 });
+    if (quality === 'high') { // the transform on the graphics card must give waves as tall as the wind spectrum predicts
+      const tall = await page.evaluate(() => {
+        const { renderer, env } = aerialAce.stage, n = 256, unhalf = (h) => (h & 0x8000 ? -1 : 1) * ((h & 0x7c00) ? 2 ** (((h >> 10) & 31) - 15) * (1 + (h & 1023) / 1024) : 2 ** -14 * (h & 1023) / 1024);
+        const px = new Uint16Array(n * n * 4); renderer.readRenderTargetPixels(env.ocean.cascades[0], 0, 0, n, n, px, undefined, 0);
+        let sum = 0; for (let i = 1; i < px.length; i += 4) sum += unhalf(px[i]) ** 2;
+        return 4 * Math.sqrt(sum / (n * n));
+      });
+      assert.ok(tall > 1.8 && tall < 3.2, `significant wave height ${tall}`);
+    }
   }
-  ok('ocean, forest, ray-marched vapour: every graphics setting draws');
+  ok('ocean of the right height, forest, towns, clouds: every graphics setting draws');
 
   assert.deepEqual(errors, []); assert.deepEqual(external, []);
   ok('no console errors, no network requests');

@@ -1,7 +1,7 @@
 // Balance lives here. `skill` scales how hard enemy pilots fly; `attackers` is how
 // many may press an attack at once while the rest hold off and reposition.
 export const DIFFICULTY = {
-  cadet: { name: 'Cadet', skill: 0.62, attackers: 1, damage: 0.5, missileGap: 13, missilesInFlight: 1, aimAssist: 2.6, enemyFlare: 0.25, score: 1 },
+  cadet: { name: 'Cadet', skill: 0.62, attackers: 1, damage: 0.5, missileGap: 13, missilesInFlight: 1, aimAssist: 2.6, enemyFlare: 0.25, score: 1, autoFlares: true },
   pilot: { name: 'Pilot', skill: 0.78, attackers: 2, damage: 0.6, missileGap: 10, missilesInFlight: 2, aimAssist: 1.6, enemyFlare: 0.4, score: 1.5 },
   ace: { name: 'Ace', skill: 1, attackers: 3, damage: 0.85, missileGap: 6.5, missilesInFlight: 2, aimAssist: 0.8, enemyFlare: 0.55, score: 2.5 },
 };

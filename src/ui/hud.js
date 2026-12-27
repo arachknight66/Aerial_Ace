@@ -38,6 +38,7 @@ export class Hud {
       else if (e.by === 'us') this.hitMark = 0.18;
     } else if (type === 'sector') this.announce(e.sector.name, `${e.sector.brief} Checkpoint reached. Jet repaired and rearmed.`);
     else if (type === 'wave') this.announce(`Wave ${e.wave}`, e.wave % 5 === 0 ? 'Varg is leading this one.' : e.wave > 1 ? 'Rearmed and partly repaired.' : 'Clear skies. Hold as long as you can.');
+    else if (type === 'nolock') { this.log.unshift({ text: 'No lock yet: point at them a moment longer', pts: '', t: 2 }); this.log.length = Math.min(4, this.log.length); }
     else if (type === 'decoyed' && e.from === world.player) this.log.unshift({ text: 'Missile decoyed', pts: '', t: 2.5 });
   }
 
@@ -83,7 +84,7 @@ export class Hud {
     this.warnings(world, alerts);
     this.killLog(dt);
     this.banner(dt);
-    if (input.settings.mouse && !input.locked) this.text('Click to fly with the mouse, or press M for keyboard flight', this.W / 2, this.H * 0.68, { size: 15, align: 'center', color: '#fff' });
+    if (input.settings.mouse && !input.locked) this.text(input.simple ? 'Click to fly with the mouse, or steer with the arrow keys' : 'Click to fly with the mouse, or press M for keyboard flight', this.W / 2, this.H * 0.68, { size: 15, align: 'center', color: '#fff' });
   }
 
   vignette(p) {
@@ -315,13 +316,14 @@ export class Hud {
     const say = (s, color = '#ff5a45') => blink && this.text(s, W / 2, y, { size: 22, color, align: 'center', bold: true });
     if (alerts.missile) {
       say('MISSILE');
-      this.text(alerts.missileRange < 2400 ? 'Break hard, flares now (R)' : `${km(alerts.missileRange)} out`, W / 2, y + 24, { size: 13, color: '#ffb3a5', align: 'center' });
+      this.text(alerts.missileRange < 2400 ? `Turn hard and press ${alerts.simple ? 'SPACE' : 'R'} for flares` : `${km(alerts.missileRange)} out`, W / 2, y + 24, { size: 13, color: '#ffb3a5', align: 'center' });
     } else if (alerts.pullUp) say('PULL UP');
     else if (world.outside > 0) {
       say('LEAVING MISSION AREA', AMBER);
       const back = this.returnHint(world);
       this.text(`${back} within ${Math.ceil(20 - world.outside)} s`, W / 2, y + 24, { size: 14, color: AMBER, align: 'center' });
     } else if (world.player.stalled) say('STALL', AMBER);
+    else if (alerts.simple && world.kills < 3 && world.player.lock >= 1) this.text('Locked. Right click to fire', W / 2, y + 24, { size: 14, color: INK, align: 'center' });
     else if (alerts.tracking) { say('SAM TRACKING', AMBER); this.text('Drop below the ridgeline', W / 2, y + 24, { size: 13, color: AMBER, align: 'center' }); }
   }
 

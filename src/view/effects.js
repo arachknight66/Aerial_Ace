@@ -75,8 +75,8 @@ export class Particles {
     const v = new THREE.Vector3();
     const V = (s, up = 0) => v.set(rnd(s), rnd(s) + up, rnd(s));
     const zero = new THREE.Vector3();
-    if (!close) this.add(pos, zero, { life: 0.16, size: 70 * size, grow: 260, color: [6, 4.5, 3], fire: 1 });
-    for (let i = 0; i < 16 * size; i++) this.add(pos, V(42 * size, ground ? 25 : 0), { life: 0.5 + Math.random() * 0.7, size: 10 * size, grow: 24 * size, color: [4.5, 1.7, 0.5], fire: 1, drag: 2 });
+    if (!close) this.add(pos, zero, { life: 0.16, size: 70 * size, grow: 260, color: [2.6, 1.9, 1.2], fire: 1 });
+    for (let i = 0; i < 16 * size; i++) this.add(pos, V(42 * size, ground ? 25 : 0), { life: 0.5 + Math.random() * 0.7, size: 10 * size, grow: 24 * size, color: [2.4, 0.95, 0.26], fire: 1, drag: 2 });
     for (let i = 0; i < 18 * size; i++) this.add(pos, V(24 * size, ground ? 22 : 4), { life: 2 + Math.random() * 3.5, size: 14 * size, grow: 10 * size, color: [0.1, 0.09, 0.085], alpha: 0.85, drag: 1.1, rise: 4 });
     for (let i = 0; i < (close ? 7 : 22); i++) this.add(pos, V(130, ground ? 70 : 10), { life: 0.6 + Math.random() * 1.1, size: 2.4, color: [6, 3, 1], fire: 1, drag: 0.5, rise: -30 });
   }

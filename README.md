@@ -4,7 +4,7 @@ A fighter jet combat game that runs entirely offline. Cross 56 km of defended
 airspace in five sectors, dogfight the interceptors, and beat Varg, the enemy's
 best pilot, to reach the far shore.
 
-![Dogfight at sunrise](docs/dogfight.jpg)
+![Dogfight in the gorge](docs/dogfight.jpg)
 
 ## Play
 
@@ -18,22 +18,20 @@ Build both downloads with `npm install && npm run package`, then:
 It starts full screen; F11 switches to a window. The same game is also a single web page,
 [`dist/aerial-ace.html`](dist/aerial-ace.html), for any browser with WebGL 2.
 
-| Input | Action |
+| Input | Simple controls (default) |
 | --- | --- |
-| Mouse | Point where you want to fly |
-| W S A D or arrows | Pitch and roll by hand (S or down pulls up) |
-| Q E | Rudder |
-| Shift / X | Afterburner / air brake |
-| Left click or Space | Cannon |
-| Right click or F | Missile, once locked |
-| R | Flares |
-| T or Tab | Next target |
-| C (hold) / B (hold) | Watch target / look back |
-| V | Chase or nose view |
-| M | Switch mouse and keyboard flight |
+| Mouse, arrows or A D | Point where you want to fly |
+| Left click or F | Cannon |
+| Right click or E | Missile, once locked |
+| Space | Flares |
+| W or Shift / S | Afterburner / air brake |
+| T or Tab | Next target (picked for you otherwise) |
+| C (hold) / B (hold) / V | Watch target / look back / change view |
 | P or Esc | Pause |
 
-A standard gamepad also works. **Open Skies** on the menu is an endless dogfight.
+The jet banks, levels out, chooses targets and avoids the ground by itself. **Settings → Controls →
+Expert** gives you pitch, roll and rudder on W S A D and Q E, and turns that help off.
+A standard gamepad works with both. **Open Skies** on the menu is an endless dogfight.
 
 ## The physics
 
@@ -44,26 +42,38 @@ A standard gamepad also works. **Open Skies** on the menu is an endless dogfight
 - **Gunnery:** the lead circle solves |r + vt| = ut in the shooter's inertial frame.
 - **Missiles:** proportional navigation, a = N·v<sub>rel</sub> × Ω, where Ω is the
   line-of-sight rotation rate, with real g and gimbal limits.
-- **Fairness:** enemy pilots fly the same airframe through the same equations as you.
+- **Enemy pilots:** each one simulates 11 manoeuvres about three seconds ahead (yo-yos, breaks,
+  scissors, extensions and more), scores them against where you may go, and flies the best. They flank,
+  call for help and dodge missiles, using the same airframe and equations as you.
+- **Land:** 300,000 simulated raindrops carve the mountains, moving soil downhill.
+- **Towns:** wave function collapse lays out streets and blocks from tiles whose edges must match.
 
 ## The light
 
 Every image is computed from physical models at run time. There are no texture, model or sound files.
 
-- **Materials:** aircraft, buildings, terrain and paving use metalness and roughness shading, with
-  generated colour, normal, roughness and ambient occlusion maps.
-- **Ocean:** 132 plane waves drawn from the JONSWAP wind-sea spectrum, each moving at the deep-water
-  rate ω² = gk. Foam forms where the surface folds over itself (Jacobian near zero), and
-  Beer–Lambert absorption turns deep water blue and shallows green.
-- **Forest:** spruce, birch and shrubs grown by branching rules, swaying in the wind. Distant trees are
-  billboards photographed from the same meshes and lit by the same function.
-- **Vapour:** clouds are ray-marched through 3D noise, with self-shadowing and forward scattering.
-  The same method draws condensation over a hard-pulled wing and the cone near Mach 1.
+- **Sky:** Rayleigh, Mie and ozone extinction integrated along each view ray. Sunlight, haze, exposure and
+  image-based lighting all come from that one solution, so dawn reddens because the air path is longer.
+- **Ocean:** a 256² inverse FFT of the JONSWAP wind-sea spectrum at three scales, run on the graphics card
+  each frame with ω² = gk. Foam forms where the surface folds (Jacobian near zero), and
+  Beer–Lambert absorption turns deep water blue. Screen-space reflections add the shore and the jets.
+- **Clouds:** ray-marched through 3D noise with three orders of scattering and temporal accumulation.
+  Their shadows cut crepuscular rays through the haze.
+- **Particles:** 16,384 sparks, embers, dust and spray simulated on the graphics card with drag, buoyancy,
+  divergence-free turbulence and bounces off the terrain.
+- **Buildings:** interior mapping traces each line of sight through a window into a room that has no geometry.
+- **Lens:** ambient occlusion, bloom on emissive light, motion blur from true per-aircraft motion,
+  and an anamorphic lens with horizontal streaks.
+- **Materials, forest, vapour:** generated metalness and roughness maps, trees grown by branching rules, and
+  ray-marched condensation over a hard-pulled wing.
 
-![Pulling 7 g through the gorge](docs/gorge.jpg)
+![Over Karsk, a town built by wave function collapse](docs/karsk.jpg)
+
+![Pulling 6 g through the gorge](docs/gorge.jpg)
 
 If the frame rate stays below 45, the game lowers its resolution by itself. **Settings → Graphics → Low**
-removes the forest and uses flat water and simple clouds, for older graphics chips.
+removes the forest and these effects, for older graphics chips. If a sortie stays slow even so, the next one
+starts one graphics setting lower.
 
 ## Develop
 

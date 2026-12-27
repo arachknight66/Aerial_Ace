@@ -41,84 +41,148 @@ export function weatherMap(N = 256) {
 const PHASE = 'float hg(float mu, float g){ return (1.0 - g*g) / (12.566 * pow(1.0 + g*g - 2.0*g*mu, 1.5)); }';
 const QUAD = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
 
-/** Draws the scene, marches the clouds against its depth, then layers effects on top. */
+const JITTER = 'fract(52.9829189 * fract(dot(gl_FragCoord.xy + 5.588 * mod(uFrame, 64.0), vec2(0.06711056, 0.00583715))))';
+const quad = (uniforms, fragmentShader, options = {}) => new FullScreenQuad(new THREE.ShaderMaterial({ uniforms, vertexShader: QUAD, fragmentShader, depthTest: false, depthWrite: false, ...options }));
+
+/**
+ * Draws a frame: the solid scene; ambient occlusion from its depth; clouds and light
+ * shafts marched through the air in front of it; then smoke, fire and wing vapour.
+ * Keeps a small copy of the result, with distances, for the next frame's reflections.
+ */
 export class WorldPass extends Pass {
-  constructor(scene, camera, noise, { steps, height, samples }) {
+  constructor(scene, camera, noise, { steps, height, samples, occlusion }) {
     super();
-    this.scene = scene; this.camera = camera; this.rows = height; this.volumes = new THREE.Scene();
+    this.scene = scene; this.camera = camera; this.rows = height; this.volumes = new THREE.Scene(); this.occlusion = occlusion; this.frame = 0;
+    const hdr = { type: THREE.HalfFloatType, depthBuffer: false };
     this.rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples, depthTexture: new THREE.DepthTexture(4, 4, THREE.UnsignedIntType) });
-    this.cloudRT = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false });
-    this.u = { ...shared, uDepth: { value: this.rt.depthTexture }, uNoise: { value: noise }, uInvProj: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() }, uCam: { value: new THREE.Vector3() }, uSize: { value: new THREE.Vector2() } };
-    this.march = new FullScreenQuad(new THREE.ShaderMaterial({
-      uniforms: this.u, depthTest: false, depthWrite: false, vertexShader: QUAD,
-      fragmentShader: `precision highp sampler3D; varying vec2 vUv; uniform sampler2D uDepth; uniform sampler3D uNoise; uniform mat4 uInvProj, uCamWorld; uniform vec3 uCam; ${SKY_FN} ${PHASE}
-        const float LO = 2250.0, HI = 3650.0;
+    this.aoRT = new THREE.WebGLRenderTarget(4, 4, { depthBuffer: false });
+    this.cloudRT = new THREE.WebGLRenderTarget(4, 4, hdr); this.calm = new THREE.WebGLRenderTarget(4, 4, hdr); this.calmPast = new THREE.WebGLRenderTarget(4, 4, hdr);
+    this.past = new THREE.WebGLRenderTarget(4, 4, hdr);
+    this.u = {
+      ...shared, uDepth: { value: this.rt.depthTexture }, uNoise: { value: noise }, uInvProj: { value: new THREE.Matrix4() }, uProj: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() },
+      uCam: { value: new THREE.Vector3() }, uSize: { value: new THREE.Vector2() }, uFrame: { value: 0 }, uNear: { value: 1 }, uLastVP: { value: new THREE.Matrix4() },
+    };
+    this.march = quad(this.u, `precision highp sampler3D; varying vec2 vUv; uniform sampler2D uDepth; uniform sampler3D uNoise; uniform mat4 uInvProj, uCamWorld; uniform vec3 uCam; uniform float uFrame; ${SKY_FN} ${PHASE}
+        const float LO = 2250.0, HI = 4050.0;
         float density(vec3 p, bool fine) {
           float h = (p.y - LO) / (HI - LO); if (h <= 0.0 || h >= 1.0) return 0.0;
           float cover = smoothstep(0.42, 0.82, coverage(p.xz)); if (cover <= 0.01) return 0.0;
-          float shape = smoothstep(0.0, 0.09, h) * smoothstep(1.0, 0.25 + 0.5 * cover, h);   // flat base, domed top
+          float tower = mix(0.45, 1.0, cover * cover);                                       // busier air builds taller clouds
+          float shape = smoothstep(0.0, 0.07, h) * smoothstep(tower, tower * 0.3, h);        // flat base, domed top
           vec3 q = p + vec3(uTime * 9.0, 0.0, 0.0);
           float d = texture(uNoise, q / 3100.0).r - (1.0 - cover * shape) * 0.72 - 0.1;
           if (d <= 0.0) return 0.0;
-          if (fine) d -= texture(uNoise, q / 640.0).g * 0.16 * (1.0 - d) + texture(uNoise, q / 173.0).g * 0.055;
-          return clamp(d * 3.4, 0.0, 1.0);
+          if (fine) {
+            float e1 = texture(uNoise, q / 640.0).g, e2 = texture(uNoise, q / 173.0 + 0.3).g;
+            d -= mix(1.0 - e1, e1, smoothstep(0.1, 0.35, h)) * 0.17 * (1.0 - d) + e2 * 0.06; // wisps at the base, billows above
+          }
+          return clamp(d * 3.6, 0.0, 1.0);
         }
-        float sunlight(vec3 p) { float s = 0.0, l = 55.0; for (int i = 0; i < 5; i++) { p += uSunDir * l; s += density(p, false) * l; l *= 1.75; } return s; }
+        float sunlight(vec3 p) { float s = 0.0, l = 45.0; for (int i = 0; i < 6; i++) { p += uSunDir * l; s += density(p, i < 2) * l; l *= 1.7; } return s; }
         void main(){
           float z = texture2D(uDepth, vUv).r; vec4 v = uInvProj * vec4(vUv * 2.0 - 1.0, z * 2.0 - 1.0, 1.0); v.xyz /= v.w;
           vec4 far = uInvProj * vec4(vUv * 2.0 - 1.0, 1.0, 1.0); vec3 d = normalize(mat3(uCamWorld) * (far.xyz / far.w));
-          float limit = z >= 0.99999 ? 1e9 : length(v.xyz);
+          float limit = z >= 0.99999 ? 1e9 : length(v.xyz), jitter = ${JITTER}, mu = dot(d, uSunDir);
+
+          // Crepuscular rays: sunlight reaching each stretch of haze below the clouds, or not.
+          vec3 shafts = vec3(0.0);
+          { float end = min(limit, 15000.0), s = end / 14.0, sum = 0.0;
+            for (int i = 0; i < 14; i++) { vec3 p = uCam + d * (float(i) + jitter) * s; if (p.y > LO) continue;
+              sum += (cloudShade(p) - (1.0 - uCloudShade * 0.62)) * exp(-p.y / 1500.0) * exp(-length(p - uCam) * 5e-5) * s; }
+            shafts = uSunLight * max(sum, 0.0) * 1.1e-4 * (0.12 + min(hg(mu, 0.66), 1.2) * 1.8); }
+
           float a = (LO - uCam.y) / d.y, b = (HI - uCam.y) / d.y, t0 = min(a, b), t1 = max(a, b);
           if (abs(d.y) < 1e-4) { bool inside = uCam.y > LO && uCam.y < HI; t0 = inside ? 0.0 : 1e9; t1 = 1e9; }
-          t0 = max(t0, 0.0); t1 = min(min(t1, limit), min(t0 + 11000.0, 34000.0));
-          gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); if (t1 <= t0) return;
-          float dt = max(38.0, (t1 - t0) / float(${steps})), jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-          float t = t0 + dt * jitter, T = 1.0, mu = dot(d, uSunDir), mean = 0.0, wsum = 0.0; vec3 L = vec3(0.0);
-          float phase = mix(hg(mu, 0.72), hg(mu, -0.2), 0.45) * 12.566;
+          t0 = max(t0, 0.0); t1 = min(min(t1, limit), min(t0 + 12000.0, 36000.0));
+          gl_FragColor = vec4(shafts, 1.0); if (t1 <= t0) return;
+          float dt = max(34.0, (t1 - t0) / float(${steps})), t = t0 + dt * jitter, T = 1.0, mean = 0.0, wsum = 0.0; vec3 L = vec3(0.0);
+          vec3 above = skyLight(vec3(0.0, 1.0, 0.0)), below = skyLight(vec3(0.0, -1.0, 0.0));
           for (int i = 0; i < ${steps}; i++) { if (t > t1 || T < 0.015) break; vec3 p = uCam + d * t; float s = density(p, true);
             if (s > 0.004) {
-              float ext = s * 0.011, tau = sunlight(p) * 0.011, h = (p.y - LO) / (HI - LO);
-              // Beer term plus a softer octave standing in for multiple scattering.
-              float direct = exp(-tau) * 0.8 + exp(-tau * 0.22) * 0.32, powder = 1.0 - 0.6 * exp(-s * 5.0);
-              vec3 S = uSunLight * direct * powder * (0.35 + 0.65 * phase) + (uZenith * 0.5 + uFill * 0.45) * (0.4 + 0.6 * h);
+              float ext = s * 0.012, tau = sunlight(p) * 0.012, h = (p.y - LO) / (HI - LO);
+              // Light that has scattered n times is dimmer, travels further and forgets its direction: sum three such orders.
+              float direct = 0.0, loss = 1.0, gain = 1.0, sharp = 0.76;
+              for (int n = 0; n < 3; n++) { direct += gain * exp(-tau * loss) * mix(hg(mu, sharp), hg(mu, -0.25 * sharp), 0.35) * 12.566; gain *= 0.5; loss *= 0.28; sharp *= 0.45; }
+              float powder = 1.0 - 0.55 * exp(-s * 6.0) * (1.0 - max(mu, 0.0));
+              vec3 S = uSunLight * direct * powder * 0.62 + mix(below, above, smoothstep(0.0, 0.7, h)) * (0.55 + 0.45 * h);
               float e = exp(-ext * dt), w = T * (1.0 - e); L += S * w; mean += t * w; wsum += w; T *= e;
             } t += dt; }
           if (wsum > 0.0) L = aerial(L / wsum, uCam + d * (mean / wsum), uCam) * wsum;
-          float fade = smoothstep(34000.0, 20000.0, t0); gl_FragColor = vec4(L * fade, mix(1.0, T, fade));
-        }`,
-    }));
-    this.compose = new FullScreenQuad(new THREE.ShaderMaterial({
-      uniforms: { uScene: { value: this.rt.texture }, uDepth: this.u.uDepth, uCloud: { value: this.cloudRT.texture }, uPx: { value: new THREE.Vector2() } },
-      depthTest: true, depthFunc: THREE.AlwaysDepth, depthWrite: true, vertexShader: QUAD,
-      fragmentShader: `varying vec2 vUv; uniform sampler2D uScene, uDepth, uCloud; uniform vec2 uPx;
-        float far(float z){ return step(0.9999, z); }
-        void main(){ float z = texture2D(uDepth, vUv).r, me = 1.0 / max(1e-6, 1.0 - z); vec4 c = vec4(0.0); float w = 0.0;
-          for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { // depth-aware blur removes the march's dither
-            vec2 q = vUv + vec2(x, y) * uPx * 1.1; float k = (x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0) / (0.02 + abs(1.0 / max(1e-6, 1.0 - texture2D(uDepth, q).r) - me) / me);
-            c += texture2D(uCloud, q) * k; w += k; }
-          c /= w; gl_FragColor = vec4(texture2D(uScene, vUv).rgb * c.a + c.rgb, 1.0); gl_FragDepth = z; }`,
-    }));
+          float fade = smoothstep(36000.0, 21000.0, t0); gl_FragColor = vec4(L * fade + shafts * mix(1.0, T, 0.5), mix(1.0, T, fade));
+        }`);
+    // Reuse earlier frames: look up where this air was on screen last time, but never trust a value outside what is there now.
+    this.settle = quad({ ...this.u, uNow: { value: null }, uThen: { value: null }, uPx: { value: new THREE.Vector2() }, uKeep: { value: 0 } }, `varying vec2 vUv; uniform sampler2D uNow, uThen; uniform vec2 uPx; uniform mat4 uInvProj, uCamWorld, uLastVP; uniform vec3 uCam; uniform float uKeep;
+        void main(){ vec4 now = texture2D(uNow, vUv), lo = now, hi = now; for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { vec4 q = texture2D(uNow, vUv + vec2(x, y) * uPx); lo = min(lo, q); hi = max(hi, q); }
+          vec4 f = uInvProj * vec4(vUv * 2.0 - 1.0, 1.0, 1.0); vec3 d = normalize(mat3(uCamWorld) * (f.xyz / f.w)); float t = clamp((3000.0 - uCam.y) / (abs(d.y) < 0.02 ? 0.02 : d.y), 1500.0, 20000.0);
+          vec4 c = uLastVP * vec4(uCam + d * t, 1.0); vec2 q = c.xy / c.w * 0.5 + 0.5; bool seen = c.w > 0.0 && q.x > 0.0 && q.x < 1.0 && q.y > 0.0 && q.y < 1.0;
+          gl_FragColor = mix(now, clamp(texture2D(uThen, q), lo, hi), seen ? uKeep : 0.0); }`);
+
+    // Ambient occlusion: how much of the sky each point can see past its neighbours' horizons.
+    this.ao = quad(this.u, `varying vec2 vUv; uniform sampler2D uDepth; uniform mat4 uInvProj, uProj; uniform float uNear;
+        vec3 at(vec2 uv){ vec4 v = uInvProj * vec4(vec3(uv, texture2D(uDepth, uv).r) * 2.0 - 1.0, 1.0); return v.xyz / v.w; }
+        void main(){ float z = texture2D(uDepth, vUv).r; if (z > 0.99999) { gl_FragColor = vec4(1.0); return; }
+          vec3 p = at(vUv); float dist = -p.z; vec2 px = 1.0 / vec2(textureSize(uDepth, 0));
+          vec3 r = at(vUv + vec2(px.x, 0.0)) - p, l = p - at(vUv - vec2(px.x, 0.0)), u = at(vUv + vec2(0.0, px.y)) - p, d = p - at(vUv - vec2(0.0, px.y));
+          vec3 n = normalize(cross(abs(r.z) < abs(l.z) ? r : l, abs(u.z) < abs(d.z) ? u : d));
+          float R = clamp(dist * 0.035, 1.1, 16.0), err = dist * dist / (uNear * 1.6e7), trust = 1.0 - smoothstep(0.001, 0.008, err / R); // depth is coarse far away
+          if (trust <= 0.0) { gl_FragColor = vec4(1.0); return; } vec2 reach = min(R / dist * 0.5 * vec2(uProj[0][0], uProj[1][1]), vec2(0.12));
+          float spin = fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(0.0671, 0.00584)))) * 6.283, sum = 0.0;
+          for (int i = 0; i < 6; i++) { float a = spin + float(i) * 1.0472; vec2 dir = vec2(cos(a), sin(a)); float horizon = 0.0;
+            for (int j = 1; j <= 3; j++) { float k = (float(j) - 0.5 * fract(spin * 3.7)) / 3.0; vec3 v = at(vUv + dir * reach * k * k) - p; float len = length(v);
+              horizon = max(horizon, ((dot(v, n) - err * 2.0) / max(len, 1e-3) - 0.12) * smoothstep(R * 1.6, R * 0.4, len)); }
+            sum += horizon; }
+          gl_FragColor = vec4(vec3(clamp(1.0 - sum / 6.0 * 1.5 * trust, 0.0, 1.0)), 1.0); }`);
+
+    this.compose = quad({ uScene: { value: this.rt.texture }, uDepth: this.u.uDepth, uCloud: { value: null }, uAO: { value: this.aoRT.texture }, uPx: { value: new THREE.Vector2() }, uAPx: { value: new THREE.Vector2() }, uAOOn: { value: occlusion ? 1 : 0 } },
+      `varying vec2 vUv; uniform sampler2D uScene, uDepth, uCloud, uAO; uniform vec2 uPx, uAPx; uniform float uAOOn;
+        float dist(vec2 q){ return 1.0 / max(1e-6, 1.0 - texture2D(uDepth, q).r); }
+        void main(){ float z = texture2D(uDepth, vUv).r, me = dist(vUv); vec4 c = vec4(0.0); float w = 0.0, ao = 0.0, wa = 0.0;
+          for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { // depth-aware blur: soft inside a surface, sharp at its edge
+            vec2 q = vUv + vec2(x, y) * uPx; float g = (x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0), k = g / (0.02 + abs(dist(q) - me) / me);
+            c += texture2D(uCloud, q) * k; w += k;
+            q = vUv + vec2(x, y) * uAPx * 1.5; k = 1.0 / (0.01 + abs(dist(q) - me) / me); ao += texture2D(uAO, q).r * k; wa += k; }
+          c /= w; vec3 color = texture2D(uScene, vUv).rgb; if (uAOOn > 0.5) color *= mix(1.0, ao / wa, 0.85);
+          gl_FragColor = vec4(color * c.a + c.rgb, 1.0); gl_FragDepth = z; }`, { depthTest: true, depthFunc: THREE.AlwaysDepth, depthWrite: true });
+    this.keep = quad({ ...this.u, uFrameRT: { value: null } }, `varying vec2 vUv; uniform sampler2D uFrameRT, uDepth; uniform mat4 uInvProj;
+        void main(){ float z = texture2D(uDepth, vUv).r; vec4 v = uInvProj * vec4(vUv * 2.0 - 1.0, z * 2.0 - 1.0, 1.0); gl_FragColor = vec4(min(texture2D(uFrameRT, vUv).rgb, vec3(60.0)), z > 0.99999 ? 65000.0 : min(-v.z / v.w, 64000.0)); }`);
   }
 
   setSize(w, h) {
     this.rt.setSize(w, h); this.u.uSize.value.set(w, h);
-    const rows = Math.min(this.rows, Math.round(h / 2)), cols = Math.round(rows * w / h);
-    this.cloudRT.setSize(cols, rows); this.compose.material.uniforms.uPx.value.set(1 / cols, 1 / rows);
+    const rows = Math.min(this.rows, Math.round(h / 2)), cols = Math.round(rows * w / h), hw = Math.ceil(w / 2), hh = Math.ceil(h / 2);
+    for (const t of [this.cloudRT, this.calm, this.calmPast]) t.setSize(cols, rows);
+    this.aoRT.setSize(hw, hh); this.past.setSize(hw, hh);
+    this.compose.material.uniforms.uPx.value.set(1 / cols, 1 / rows); this.settle.material.uniforms.uPx.value.set(1 / cols, 1 / rows); this.compose.material.uniforms.uAPx.value.set(1 / hw, 1 / hh);
+    this.forget();
   }
 
+  /** Call after a cut: nothing on the previous frame relates to this one. */
+  forget() { this.fresh = true; shared.uPastOn.value = 0; }
+
   render(renderer, writeBuffer) {
-    const cam = this.camera;
-    this.u.uInvProj.value.copy(cam.projectionMatrixInverse); this.u.uCamWorld.value.copy(cam.matrixWorld); this.u.uCam.value.setFromMatrixPosition(cam.matrixWorld);
+    const cam = this.camera, u = this.u, draw = (q, target) => { renderer.setRenderTarget(target); q.render(renderer); };
+    u.uInvProj.value.copy(cam.projectionMatrixInverse); u.uProj.value.copy(cam.projectionMatrix); u.uCamWorld.value.copy(cam.matrixWorld); u.uCam.value.setFromMatrixPosition(cam.matrixWorld);
+    u.uNear.value = cam.near; u.uFrame.value = this.frame++ % 1024; u.uLastVP.value.copy(shared.uPastVP.value);
     cam.layers.set(0); renderer.setRenderTarget(this.rt); renderer.clear(); renderer.render(this.scene, cam);
-    renderer.setRenderTarget(this.cloudRT); this.march.render(renderer);
+    if (this.occlusion) draw(this.ao, this.aoRT);
+    draw(this.march, this.cloudRT);
+    const s = this.settle.material.uniforms; s.uNow.value = this.cloudRT.texture; s.uThen.value = this.calmPast.texture; s.uKeep.value = this.fresh ? 0 : 0.88;
+    draw(this.settle, this.calm); this.compose.material.uniforms.uCloud.value = this.calm.texture;
+    [this.calm, this.calmPast] = [this.calmPast, this.calm];
     renderer.setRenderTarget(writeBuffer); renderer.clear(); this.compose.render(renderer);
     const auto = renderer.autoClear, shadows = renderer.shadowMap.autoUpdate; renderer.autoClear = false; renderer.shadowMap.autoUpdate = false;
     renderer.render(this.volumes, cam);
     cam.layers.set(FX_LAYER); renderer.render(this.scene, cam);
     renderer.autoClear = auto; renderer.shadowMap.autoUpdate = shadows; cam.layers.enableAll();
+    this.keep.material.uniforms.uFrameRT.value = writeBuffer.texture; draw(this.keep, this.past);
+    shared.uPast.value = this.past.texture; shared.uPastOn.value = 1; shared.uPastVP.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse); this.fresh = false;
   }
 
-  dispose() { this.rt.depthTexture.dispose(); this.rt.dispose(); this.cloudRT.dispose(); this.march.dispose(); this.compose.dispose(); }
+  dispose() {
+    shared.uPastOn.value = 0; shared.uPast.value = null;
+    this.rt.depthTexture.dispose(); for (const t of [this.rt, this.aoRT, this.cloudRT, this.calm, this.calmPast, this.past]) t.dispose();
+    for (const q of [this.march, this.settle, this.ao, this.compose, this.keep]) { q.material.dispose(); q.dispose(); }
+  }
 }
 
 const HALF = new THREE.Vector3(9.5, 5, 13);
@@ -164,7 +228,7 @@ export class JetVapour {
           float phase = 0.45 + 0.55 * min(3.0, hg(dot(dir, uSunLocal), 0.55) * 12.566);
           for (int i = 0; i < 40; i++) { vec3 p = o + dir * t; float s = density(p);
             if (s > 0.01) { float tau = (density(p + uSunLocal * 0.45) + density(p + uSunLocal * 1.1)) * 0.6; float e = exp(-s * 0.75 * dt), w = T * (1.0 - e);
-              L += w * (uSunLight * exp(-tau) * phase + uFill * 0.9 + uHorizon * 0.12); T *= e; if (T < 0.02) break; } t += dt; }
+              L += w * (uSunLight * exp(-tau) * phase + uFill * 1.1); T *= e; if (T < 0.02) break; } t += dt; }
           gl_FragColor = vec4(L, 1.0 - T); }`,
     }));
     this.mesh.frustumCulled = false; this.mesh.visible = false;

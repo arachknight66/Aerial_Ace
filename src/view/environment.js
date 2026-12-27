@@ -1,19 +1,19 @@
 import * as THREE from 'three';
-import { aerialMaterial, shared, SKY_FN } from './atmosphere.js';
+import { aerialMaterial, shared, SKY_FN, SSR_FN } from './atmosphere.js';
+import { solveSky } from './sky.js';
+import { buildCities } from './city.js';
 import { surfaces, TRIPLANAR } from './pbr.js';
 import { Ocean } from './ocean.js';
 import { Foliage } from './foliage.js';
-import { heightAt, noise, smoothstep, AIRFIELD, CORRIDOR_END } from '../sim/terrain.js';
+import { heightAt, noise, smoothstep, AIRFIELD, CORRIDOR_END, TOWNS, TOWN_HALF } from '../sim/terrain.js';
+import { flowAt } from '../sim/erosion.js';
 
-// The sortie starts before sunrise and ends in full daylight, so the light tells
-// you how far through you are.
+// The sortie starts just after sunrise and ends near noon, so the light tells you how
+// far through you are. Only the sun's height and the haze are chosen; sky.js does the rest.
 const LIGHT = [
-  { t: 0.0, zenith: 0x14264a, horizon: 0xe08a5b, sun: 0xff9a52, power: 2.4, fill: 0x6d7fae, fillPower: 1.5, elevation: 5, fog: 0.000062 },
-  { t: 0.2, zenith: 0x244a7a, horizon: 0xf0b27c, sun: 0xffb673, power: 3.2, fill: 0x8195bd, fillPower: 1.4, elevation: 11, fog: 0.000068 },
-  { t: 0.42, zenith: 0x2b66a3, horizon: 0xdcd6c4, sun: 0xffe2b8, power: 3.7, fill: 0x9db2cf, fillPower: 1.3, elevation: 21, fog: 0.00006 },
-  { t: 0.68, zenith: 0x4d7391, horizon: 0xb9c6cc, sun: 0xfff0dc, power: 2.9, fill: 0xa9bac6, fillPower: 1.6, elevation: 30, fog: 0.000082 },
-  { t: 0.85, zenith: 0x2264ac, horizon: 0xd3dfe2, sun: 0xfff4e2, power: 3.8, fill: 0xa6bdd6, fillPower: 1.4, elevation: 36, fog: 0.00006 },
-].map((k) => ({ ...k, zenith: new THREE.Color(k.zenith), horizon: new THREE.Color(k.horizon), sun: new THREE.Color(k.sun), fill: new THREE.Color(k.fill) }));
+  { t: 0.0, elevation: 5, fog: 0.000052 }, { t: 0.2, elevation: 11, fog: 0.000056 }, { t: 0.42, elevation: 21, fog: 0.00005 },
+  { t: 0.68, elevation: 30, fog: 0.00007 }, { t: 0.85, elevation: 38, fog: 0.00005 },
+];
 
 const TILE = 2000;
 const LODS = [{ d: 1, n: 100 }, { d: 2, n: 50 }, { d: 4, n: 26 }, { d: 99, n: 12 }];
@@ -32,7 +32,7 @@ function gridIndex(n) {
 }
 
 const C = (h) => new THREE.Color(h);
-const PAL = { sand: C(0x8f8468), moss: C(0x5d6137), rust: C(0x8a5a30), pine: C(0x3a4230), rock: C(0x5b5a5c), darkRock: C(0x55565b), snow: C(0xe9eef2), concrete: C(0x6e6d68) };
+const PAL = { sand: C(0x8f8468), moss: C(0x5d6137), rust: C(0x8a5a30), pine: C(0x3a4230), rock: C(0x5b5a5c), darkRock: C(0x55565b), snow: C(0xe9eef2), concrete: C(0x6e6d68), gravel: C(0x7d7565) };
 const col = new THREE.Color();
 
 function groundColor(x, z, h, ny) {
@@ -43,6 +43,8 @@ function groundColor(x, z, h, ny) {
   col.lerp(PAL.rock, smoothstep(300, 800, h + n1 * 250) * 0.7);
   col.lerp(PAL.darkRock, 1 - smoothstep(0.62, 0.84, ny + (n2 - 0.5) * 0.12));
   col.lerp(PAL.snow, smoothstep(620, 900, h + (n1 - 0.5) * 420 + (n2 - 0.5) * 120) * smoothstep(0.55, 0.78, ny));
+  if (h > 14) col.lerp(PAL.gravel, smoothstep(0.55, 0.95, flowAt(x, z)) * 0.5); // stream beds the rain cut
+  for (const t of TOWNS) col.lerp(PAL.concrete, 0.5 * (1 - smoothstep(-30, 90, Math.max(Math.abs(x - t.x), Math.abs(z + t.s)) - TOWN_HALF)));
   const px = Math.abs(x - AIRFIELD.x - 900), ps = Math.abs(-z - AIRFIELD.s);
   if (px < AIRFIELD.halfWidth && ps < AIRFIELD.halfLength) col.lerp(PAL.concrete, 0.45);
   return col;
@@ -83,7 +85,7 @@ function* buildTile(tx, tz, n) {
 /** Rock, soil and snow under one lit surface. Slope and height decide which shows. */
 function groundMaterial() {
   const { rock, soil } = surfaces();
-  return aerialMaterial(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, envMapIntensity: 0.6 }), {
+  return aerialMaterial(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, envMapIntensity: 1 }), {
     uniforms: { uRock: { value: rock }, uSoil: { value: soil } },
     common: `uniform sampler2D uRock, uSoil; ${TRIPLANAR}
       vec3 gN, gBump; float gRough;`,
@@ -110,14 +112,17 @@ function groundMaterial() {
   });
 }
 
-/** Flat paving with joints, stains and pits; `map` adds paint. */
+/** Flat paving with joints, stains and rain puddles that mirror the screen; `map` adds paint. */
 function pavingMaterial(options) {
-  return aerialMaterial(new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0, envMapIntensity: 0.35, polygonOffset: true, ...options }), {
+  return aerialMaterial(new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0, polygonOffset: true, ...options }), {
     uniforms: { uPave: { value: surfaces().concrete } },
-    common: 'uniform sampler2D uPave; vec4 pave;',
-    color: 'pave = texture2D(uPave, vWorldP.xz / 26.0); diffuseColor.rgb *= 0.55 + 0.75 * pave.a;',
-    roughness: 'roughnessFactor *= pave.b;',
-    normal: '{ vec2 b = (pave.xy * 2.0 - 1.0) * 0.6; normal = normalize((viewMatrix * vec4(normalize(vec3(b.x, 1.0, b.y)), 0.0)).xyz); }',
+    common: `uniform sampler2D uPave; vec4 pave; float puddle; ${SSR_FN}`,
+    color: `pave = texture2D(uPave, vWorldP.xz / 26.0); puddle = smoothstep(0.62, 0.7, vnoise(vWorldP.xz * 0.031) * 0.62 + vnoise(vWorldP.xz * 0.17) * 0.28 + (1.0 - pave.a) * 0.18);
+      diffuseColor.rgb *= (0.55 + 0.75 * pave.a) * mix(1.0, 0.45, puddle);`,
+    roughness: 'roughnessFactor = mix(roughnessFactor * pave.b, 0.07, puddle);',
+    normal: '{ vec2 b = (pave.xy * 2.0 - 1.0) * 0.6 * (1.0 - puddle); normal = normalize((viewMatrix * vec4(normalize(vec3(b.x, 1.0, b.y)), 0.0)).xyz); }',
+    final: `if (puddle > 0.02) { vec3 toEye = cameraPosition - vWorldP; float away = length(toEye); toEye /= away; float graze = 0.02 + 0.98 * pow(1.0 - max(toEye.y, 0.0), 5.0);
+      vec4 mirror = reflectScreen(vWorldP + vec3(0.0, 0.2, 0.0), vec3(-toEye.x, max(toEye.y, 0.01), -toEye.z), max(0.8, away * 0.01), 1500.0); gl_FragColor.rgb = mix(gl_FragColor.rgb, mirror.rgb, mirror.a * graze * puddle); }`,
   });
 }
 
@@ -152,7 +157,7 @@ export class Environment {
           c += uSunColor * smoothstep(0.99985, 0.99995, dot(d, uSunDir)) * 14.0;
           vec2 q = d.xz / (d.y + 0.12) * vec2(1.3, 3.2); // high cirrus streaks
           float ci = smoothstep(0.52, 0.95, vnoise(q + uTime*0.002) * 0.6 + vnoise(q*3.1) * 0.3 + vnoise(q*7.0)*0.1);
-          c = mix(c, uHorizon * 0.7 + uSunColor * 0.35, ci * 0.5 * smoothstep(0.04, 0.3, d.y));
+          c = mix(c, uFill * 1.5 + uSunLight * 0.45, ci * 0.5 * smoothstep(0.04, 0.3, d.y));
           gl_FragColor = vec4(c, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -171,7 +176,7 @@ export class Environment {
           float h = waves(vP.xz); vec3 n = normalize(vec3((h - waves(vP.xz + vec2(e,0)))/e * k, 1.0, (h - waves(vP.xz + vec2(0,e)))/e * k));
           float fres = 0.03 + 0.97 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
           vec3 r = reflect(-v, n); r.y = abs(r.y);
-          vec3 deep = uZenith * 0.32 + vec3(0.004, 0.02, 0.026);
+          vec3 deep = uFill * 0.25 + vec3(0.002, 0.012, 0.016);
           vec3 c = mix(deep, skyColor(r), min(fres, 0.85));
           c += uSunColor * pow(max(dot(r, uSunDir), 0.0), 220.0) * 5.0;
           c = aerial(c, vP, cameraPosition);
@@ -184,14 +189,14 @@ export class Environment {
 
     this.buildClouds();
     this.buildAirfield();
+    buildCities(scene, pavingMaterial);
     this.pmrem = new THREE.PMREMGenerator(renderer);
-    this.envAt = -1;
     this.setQuality(quality);
   }
 
   setQuality(q) {
     if (q === this.quality) return;
-    this.quality = q;
+    this.quality = q; this.solvedAt = this.envAt = null;
     const rich = q !== 'low'; // low keeps flat water, sprite clouds and no trees
     if (rich) {
       this.richGround ??= groundMaterial();
@@ -270,7 +275,7 @@ export class Environment {
       fragmentShader: `uniform sampler2D map; varying vec2 vUv; varying float vA; varying vec3 vP; varying float vUp; ${SKY_FN}
         void main(){ float a = texture2D(map, vUv).a; a = a * a * (3.0 - 2.0 * a) * 0.62 * vA; if (a < 0.004) discard;
           float mu = max(dot(normalize(vP - cameraPosition), uSunDir), 0.0);
-          vec3 c = mix(uZenith * 0.75 + uHorizon * 0.25, uHorizon * 0.75 + uSunColor * 0.35, clamp(vUp, 0.0, 1.0)) + uSunColor * 0.35 * pow(mu, 6.0);
+          vec3 c = uFill * 1.2 + uSunLight * mix(0.35, 0.8, clamp(vUp, 0.0, 1.0)) + uSunLight * 0.6 * pow(mu, 6.0);
           gl_FragColor = vec4(aerial(c, vP, cameraPosition), a);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -339,31 +344,31 @@ export class Environment {
     while (i < LIGHT.length - 2 && t > LIGHT[i + 1].t) i++;
     const a = LIGHT[i], b = LIGHT[i + 1], k = Math.min(1, Math.max(0, (t - a.t) / (b.t - a.t)));
     const mix = (x, y) => x + (y - x) * k;
-    shared.uZenith.value.copy(a.zenith).lerp(b.zenith, k);
-    shared.uHorizon.value.copy(a.horizon).lerp(b.horizon, k);
-    shared.uSunColor.value.copy(a.sun).lerp(b.sun, k);
     shared.uFog.value = mix(a.fog, b.fog);
-    const el = mix(a.elevation, b.elevation) * Math.PI / 180, az = 0.75;
+    const degrees = mix(a.elevation, b.elevation);
+    if (Math.abs(degrees - (this.solvedAt ?? -99)) < 0.12) return;
+    this.solvedAt = degrees;
+    const el = degrees * Math.PI / 180, az = 0.75, rich = this.quality !== 'low';
     shared.uSunDir.value.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
-    this.sun.color.copy(shared.uSunColor.value); this.sun.intensity = mix(a.power, b.power);
-    this.fill.color.copy(a.fill).lerp(b.fill, k); this.fill.intensity = mix(a.fillPower, b.fillPower);
-    shared.uSunLight.value.copy(this.sun.color).multiplyScalar(this.sun.intensity / Math.PI);
-    shared.uFill.value.copy(this.fill.color).multiplyScalar(this.fill.intensity / Math.PI);
+    this.renderer.toneMappingExposure = solveSky(shared.uSunDir.value);
+    this.sun.color.copy(shared.uSunLight.value); this.sun.intensity = Math.PI;
+    this.fill.color.copy(shared.uFill.value); this.fill.groundColor.copy(shared.uBounce.value); this.fill.intensity = rich ? 0 : Math.PI * 1.3;
 
-    if (Math.abs(t - this.envAt) > 0.08 || this.envAt < 0) { // refresh reflections as the light changes
-      this.envAt = t;
+    if (Math.abs(degrees - (this.envAt ?? -99)) > 0.9) {
+      // Image-based lighting: the solved sky and the lit ground become the light source for every material.
+      this.envAt = degrees;
       const s = new THREE.Scene();
       const dome = new THREE.Mesh(this.sky.geometry, new THREE.ShaderMaterial({
         side: THREE.BackSide, uniforms: shared,
         vertexShader: 'varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position*50.0,1.0); }',
-        fragmentShader: `varying vec3 vD; ${SKY_FN} void main(){ vec3 d = normalize(vD); vec3 c = d.y > 0.0 ? skyColor(d) : mix(uHorizon*0.45, vec3(0.06,0.07,0.06), min(1.0,-d.y*5.0)); gl_FragColor = vec4(c,1.0); }`,
+        fragmentShader: `varying vec3 vD; uniform vec3 uBounce; ${SKY_FN} void main(){ vec3 d = normalize(vD); gl_FragColor = vec4(mix(uBounce, skyColor(vec3(d.x, max(d.y, 0.0), d.z)), smoothstep(-0.05, 0.03, d.y)), 1.0); }`,
       }));
       s.add(dome);
       const rt = this.pmrem.fromScene(s, 0, 0.1, 100);
       this.envRT?.dispose(); this.envRT = rt;
       this.scene.environment = rt.texture;
       if (this.richGround) this.richGround.envMap = rt.texture;
-      this.scene.environmentIntensity = 0.65;
+      this.scene.environmentIntensity = rich ? 1 : 0.4;
       dome.material.dispose();
     }
   }
