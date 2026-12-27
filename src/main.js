@@ -19,6 +19,7 @@ const save = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); 
 
 // ------------------------------------------------------------------ tiny DOM helper
 
+const desktop = navigator.userAgent.includes('Electron');
 const ui = document.getElementById('ui');
 function el(tag, props = {}, ...kids) {
   const n = document.createElement(tag);
@@ -147,7 +148,7 @@ function finish(won) {
 
 const KEYS = [
   ['Mouse', 'Point where you want to fly'], ['W S  A D', 'Pitch and roll by hand (arrows too)'], ['Q E', 'Rudder'], ['Shift', 'Afterburner'], ['X', 'Air brake'],
-  ['Left click, Space', 'Cannon'], ['Right click, F', 'Missile, once locked'], ['R', 'Flares'], ['T, Tab', 'Next target'], ['C', 'Hold to watch the target'], ['V', 'Chase or nose view'], ['B', 'Hold to look back'], ['M', 'Mouse or keyboard flight'], ['P, Esc', 'Pause'],
+  ['Left click, Space', 'Cannon'], ['Right click, F', 'Missile, once locked'], ['R', 'Flares'], ['T, Tab', 'Next target'], ['C', 'Hold to watch the target'], ['V', 'Chase or nose view'], ['B', 'Hold to look back'], ['M', 'Mouse or keyboard flight'], ['P, Esc', 'Pause'], ...(desktop ? [['F11', 'Full screen or window']] : []),
 ];
 const controls = () => el('dl', { class: 'keys lede', style: 'max-width:none' }, KEYS.map(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
 
@@ -191,12 +192,13 @@ function menu() {
   if (!wasMenu || !world.player.invulnerable) begin({ mode: 'demo' }, true);
   const go = settings.reached > 0;
   show(el('div', { class: 'screen' },
-    el('div', {}, el('h1', {}, 'Aerial', el('br'), 'Ace'), el('p', { class: 'lede' }, 'One jet, 56 kilometres of enemy airspace, and the best pilot they have waiting at the far end.')),
+    el('div', {}, el('h1', {}, 'Aerial Ace'), el('p', { class: 'lede' }, 'One jet, 56 kilometres of enemy airspace, and the best pilot they have waiting at the far end.')),
     el('div', { class: 'menu' },
       choice('Difficulty', 'difficulty', Object.entries(DIFFICULTY).map(([id, d]) => [id, d.name])),
       go && act(`Continue from ${SECTORS[settings.reached].name}`, () => play({ sector: settings.reached }), true),
       act(go ? 'Start from the coast' : 'Fly the mission', () => play({ sector: 0 }), !go),
       act('Open Skies: endless dogfight', () => play({ mode: 'endless' })), act('Controls and tactics', help), act('Settings', () => options(menu)),
+      desktop && act('Quit game', () => window.close()),
       (settings.best > 0 || settings.bestWave > 0) && el('p', { class: 'note' }, [settings.best > 0 && `Best mission score ${settings.best}`, settings.bestWave > 0 && `Best wave ${settings.bestWave}`].filter(Boolean).join('. '))),
     routeStrip(go ? settings.reached : 0)));
 }
