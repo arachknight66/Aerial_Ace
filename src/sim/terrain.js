@@ -68,10 +68,14 @@ export function valleyCenter(s) {
 
 export const valleyWidth = (s) => profile(VALLEY, s);
 
+/** 0 over open sea, 1 inland. */
+export function landAt(x, z) {
+  const s = -z, coast = (noise(x / 1900 + 40, z / 1900) - 0.5) * 2600;
+  return smoothstep(3600, 5400, s + coast) * (1 - smoothstep(50200, 52400, s + coast));
+}
+
 export function heightAt(x, z) {
-  const s = -z;
-  const coast = (noise(x / 1900 + 40, z / 1900) - 0.5) * 2600;
-  const land = smoothstep(3600, 5400, s + coast) * (1 - smoothstep(50200, 52400, s + coast));
+  const s = -z, land = landAt(x, z);
   if (land <= 0) return -60;
 
   const d = Math.abs(x - valleyCenter(s));

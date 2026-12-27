@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { Environment } from './environment.js';
+import { shared } from './atmosphere.js';
 import { Particles, Ribbon } from './effects.js';
-import { buildJet, buildMissile, buildGround } from './models.js';
+import { FX_LAYER, JetVapour, vapourNoise, weatherMap, WorldPass } from './vapour.js';
+import { buildGround } from './models.js';
+import { buildJet, buildMissile, prepareJets } from './jets.js';
 import { surfaceAt } from '../sim/terrain.js';
 
 const rnd = (a = 1) => (Math.random() - 0.5) * 2 * a;
@@ -22,15 +24,18 @@ export class Stage {
     this.renderer.shadowMap.enabled = true;
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(62, 1, 1, 60000);
+    this.camera.layers.enableAll();
+    shared.uWeather.value = weatherMap();
     this.env = new Environment(this.scene, this.renderer, { quality });
     this.fx = new Particles(this.scene);
+    prepareJets(quality);
     this.views = new Map(); this.missiles = new Map();
     this.camQuat = new THREE.Quaternion(); this.shake = 0; this.fov = 62;
     this.ambient = new THREE.Color();
 
     const t = new THREE.BoxGeometry(0.22, 0.22, 1);
     this.tracers = new THREE.InstancedMesh(t, new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }), MAX_TRACERS);
-    this.tracers.frustumCulled = false; this.tracers.count = 0;
+    this.tracers.layers.set(FX_LAYER); this.tracers.frustumCulled = false; this.tracers.count = 0;
     this.tracers.setColorAt(0, new THREE.Color());
     this.scene.add(this.tracers);
 
@@ -40,14 +45,19 @@ export class Stage {
   }
 
   setQuality(quality) {
-    this.quality = quality;
+    this.quality = quality; this.sharpness = 1; this.pace = { time: 0, frames: 0 };
     this.env.setQuality(quality);
-    this.composer?.dispose();
-    this.composer = null;
+    for (const view of this.views.values()) { view.vapour?.dispose(); view.vapour = null; }
+    this.worldPass?.dispose(); this.composer?.dispose();
+    this.composer = this.worldPass = null;
+    this.camera.layers.enableAll();
     if (quality !== 'low') {
-      const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: quality === 'high' ? 4 : 2 });
+      const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType });
       this.composer = new EffectComposer(this.renderer, rt);
-      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.noise ??= vapourNoise();
+      const high = quality === 'high';
+      this.worldPass = new WorldPass(this.scene, this.camera, this.noise, { steps: high ? 56 : 34, height: high ? 432 : 270, samples: high ? 4 : 2 });
+      this.composer.addPass(this.worldPass);
       this.bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.32, 0.55, 1.15);
       this.composer.addPass(this.bloom);
       this.composer.addPass(new OutputPass());
@@ -57,7 +67,7 @@ export class Stage {
 
   resize() {
     const cap = { low: 1, medium: 1.25, high: 1.75 }[this.quality] ?? 1;
-    const ratio = Math.min(devicePixelRatio, cap);
+    const ratio = Math.min(devicePixelRatio, cap) * this.sharpness;
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(innerWidth, innerHeight, false);
     this.composer?.setPixelRatio(ratio);
@@ -66,7 +76,16 @@ export class Stage {
     this.camera.updateProjectionMatrix();
   }
 
+  /** Trade resolution for speed when the graphics card cannot hold 45 frames a second. */
+  keepPace(dt) {
+    const p = this.pace; p.time += dt; p.frames++;
+    if (p.time < 2.5) return;
+    if (this.adaptive !== false && p.time / p.frames > 1 / 45 && this.sharpness > 0.5) { this.sharpness = Math.max(0.5, this.sharpness * 0.85); this.resize(); }
+    this.pace = { time: 0, frames: 0 };
+  }
+
   attach(world) {
+    this.pace = { time: 0, frames: 0 };
     for (const view of this.views.values()) this.removeView(view);
     for (const x of this.missiles.values()) this.scene.remove(x);
     this.views.clear(); this.missiles.clear();
@@ -79,6 +98,7 @@ export class Stage {
   removeView(view) {
     this.scene.remove(view.obj);
     view.ribbons?.forEach((r) => r.dispose());
+    view.vapour?.dispose();
   }
 
   onEvent(type, e) {
@@ -119,6 +139,12 @@ export class Stage {
     obj.position.copy(ac.pos); obj.quaternion.copy(ac.quat);
     flame.uniforms.power.value = Math.max(0, (ac.spool - 0.55) / 1.05);
     flame.uniforms.time.value += dt;
+    obj.userData.animate?.(ac, dt);
+    if (this.worldPass) {
+      view.vapour ??= new JetVapour(this.worldPass);
+      view.vapour.update(ac, dt, obj.scale.x);
+      if (!obj.visible) view.vapour.mesh.visible = false; // nose camera sits inside the cloud
+    }
     const [tx, ty, tz] = obj.userData.wingtip;
     const strength = Math.min(0.55, Math.max(0, (Math.abs(ac.load) - 4.2) / 7));
     obj.updateMatrixWorld();
@@ -173,7 +199,7 @@ export class Stage {
       seen.add(m.id);
       let mesh = this.missiles.get(m.id);
       if (!mesh) {
-        mesh = buildMissile(); mesh.scale.setScalar(1.6);
+        mesh = buildMissile(); mesh.scale.setScalar(1.9);
         mesh.userData.last = m.pos.clone();
         this.missiles.set(m.id, mesh); this.scene.add(mesh);
       }
@@ -253,6 +279,7 @@ export class Stage {
   }
 
   render(dt, look, mode, budget) {
+    this.keepPace(dt);
     this.sync(dt);
     this.updateCamera(dt, look, mode);
     this.camera.updateMatrixWorld();

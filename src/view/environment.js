@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { aerialMaterial, shared, SKY_FN } from './atmosphere.js';
+import { surfaces, TRIPLANAR } from './pbr.js';
+import { Ocean } from './ocean.js';
+import { Foliage } from './foliage.js';
 import { heightAt, noise, smoothstep, AIRFIELD, CORRIDOR_END } from '../sim/terrain.js';
 
 // The sortie starts before sunrise and ends in full daylight, so the light tells
@@ -10,54 +14,6 @@ const LIGHT = [
   { t: 0.68, zenith: 0x4d7391, horizon: 0xb9c6cc, sun: 0xfff0dc, power: 2.9, fill: 0xa9bac6, fillPower: 1.6, elevation: 30, fog: 0.000082 },
   { t: 0.85, zenith: 0x2264ac, horizon: 0xd3dfe2, sun: 0xfff4e2, power: 3.8, fill: 0xa6bdd6, fillPower: 1.4, elevation: 36, fog: 0.00006 },
 ].map((k) => ({ ...k, zenith: new THREE.Color(k.zenith), horizon: new THREE.Color(k.horizon), sun: new THREE.Color(k.sun), fill: new THREE.Color(k.fill) }));
-
-const shared = {
-  uSunDir: { value: new THREE.Vector3(0.5, 0.2, -0.8).normalize() },
-  uSunColor: { value: new THREE.Color(1, 0.8, 0.6) },
-  uZenith: { value: new THREE.Color() },
-  uHorizon: { value: new THREE.Color() },
-  uTime: { value: 0 },
-  uFog: { value: 0.00006 },
-};
-
-const SKY_FN = /* glsl */`
-  uniform vec3 uSunDir, uSunColor, uZenith, uHorizon; uniform float uTime, uFog;
-  vec3 skyColor(vec3 d) {
-    float up = max(d.y, 0.0);
-    vec3 c = mix(uHorizon, uZenith, 1.0 - exp(-up * 4.2));
-    float mu = max(dot(d, uSunDir), 0.0);
-    c += uSunColor * (0.32 * pow(mu, 7.0) + 0.55 * pow(mu, 70.0)) * (1.0 - 0.6 * up);
-    return c;
-  }
-  vec3 aerial(vec3 color, vec3 world, vec3 cam) {
-    vec3 v = world - cam; float dist = length(v); v /= dist;
-    float lowAir = exp(-max(0.0, min(world.y, cam.y)) / 2600.0);
-    float f = 1.0 - exp(-pow(dist * uFog * mix(0.55, 1.0, lowAir), 1.35));
-    return mix(color, skyColor(vec3(v.x, max(v.y, 0.0) * 0.6, v.z)), f);
-  }
-  float hash21(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
-  float vnoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
-    return mix(mix(hash21(i),hash21(i+vec2(1,0)),f.x), mix(hash21(i+vec2(0,1)),hash21(i+vec2(1,1)),f.x), f.y); }`;
-
-/** Swap three's flat fog for sky-matched aerial perspective on a lit material. */
-export function aerialMaterial(material, extra = {}) {
-  const prev = material.onBeforeCompile;
-  material.onBeforeCompile = (s, r) => {
-    prev?.call(material, s, r);
-    Object.assign(s.uniforms, shared);
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWorldP;')
-      .replace('#include <project_vertex>', `#include <project_vertex>
-        vec4 wp0 = vec4(transformed, 1.0);
-        #ifdef USE_INSTANCING
-          wp0 = instanceMatrix * wp0;
-        #endif
-        vWorldP = (modelMatrix * wp0).xyz;`);
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vWorldP;\n${SKY_FN}`)
-      .replace('#include <color_fragment>', `#include <color_fragment>\n${extra.color ?? ''}`)
-      .replace('#include <opaque_fragment>', '#include <opaque_fragment>\ngl_FragColor.rgb = aerial(gl_FragColor.rgb, vWorldP, cameraPosition);');
-  };
-  return material;
-}
 
 const TILE = 2000;
 const LODS = [{ d: 1, n: 100 }, { d: 2, n: 50 }, { d: 4, n: 26 }, { d: 99, n: 12 }];
@@ -76,7 +32,7 @@ function gridIndex(n) {
 }
 
 const C = (h) => new THREE.Color(h);
-const PAL = { sand: C(0x8f8468), moss: C(0x5d6137), rust: C(0x8a5a30), pine: C(0x2f4030), rock: C(0x5b5a5c), darkRock: C(0x3d3f45), snow: C(0xe9eef2), concrete: C(0x6e6d68) };
+const PAL = { sand: C(0x8f8468), moss: C(0x5d6137), rust: C(0x8a5a30), pine: C(0x3a4230), rock: C(0x5b5a5c), darkRock: C(0x55565b), snow: C(0xe9eef2), concrete: C(0x6e6d68) };
 const col = new THREE.Color();
 
 function groundColor(x, z, h, ny) {
@@ -124,25 +80,54 @@ function* buildTile(tx, tz, n) {
   return g;
 }
 
-function treeGeometry() {
-  const a = new THREE.ConeGeometry(4.6, 11, 5, 1, true), b = new THREE.ConeGeometry(3.2, 9, 5, 1, true);
-  a.translate(0, 6, 0); b.translate(0, 12, 0);
-  const pos = [], nor = [];
-  for (const g of [a.toNonIndexed(), b.toNonIndexed()]) { pos.push(...g.attributes.position.array); nor.push(...g.attributes.normal.array); }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-  return g;
+/** Rock, soil and snow under one lit surface. Slope and height decide which shows. */
+function groundMaterial() {
+  const { rock, soil } = surfaces();
+  return aerialMaterial(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, envMapIntensity: 0.6 }), {
+    uniforms: { uRock: { value: rock }, uSoil: { value: soil } },
+    common: `uniform sampler2D uRock, uSoil; ${TRIPLANAR}
+      vec3 gN, gBump; float gRough;`,
+    color: `{
+      gN = normalize((vec4(vNormal, 0.0) * viewMatrix).xyz);
+      float far = distance(vWorldP, cameraPosition), n = vnoise(vWorldP.xz * 0.045) * 0.6 + vnoise(vWorldP.xz * 0.19 + 7.0) * 0.4;
+      float snow = smoothstep(0.42, 0.66, min(vColor.r, min(vColor.g, vColor.b)));
+      float cliff = (1.0 - smoothstep(0.7, 0.88, gN.y + (n - 0.5) * 0.16)) * (1.0 - snow * 0.6);
+      vec3 b1, b2, b3; float r1, r2, r3, h1, h2, h3;
+      triplanar(uRock, vWorldP / vec3(61.0, 43.0, 61.0), gN, b1, r1, h1);
+      triplanar(uRock, vWorldP / 11.0, gN, b2, r2, h2);
+      triplanar(uSoil, vWorldP / 7.3, gN, b3, r3, h3);
+      float near = 1.0 - smoothstep(400.0, 2600.0, far);
+      cliff = clamp(cliff + (h2 - 0.5) * 0.7 * near * (1.0 - snow), 0.0, 1.0) * step(0.02, cliff + 0.001);
+      float height = mix(mix(h3, h1, 0.35), h1 * 0.6 + h2 * 0.4, cliff);
+      gBump = mix(b3 * 0.55 + b1 * 0.35, b1 * 1.5 + b2 * 0.9, cliff) * mix(1.0, 0.35, snow);
+      gRough = mix(mix(r3, mix(r1, r2, 0.5), cliff), 0.62, snow);
+      float wet = (1.0 - smoothstep(0.6, 4.5, vWorldP.y + (n - 0.5) * 2.0)) * (1.0 - snow);
+      diffuseColor.rgb *= mix(mix(0.66, 1.25, n) * mix(0.4, 1.75, height), 0.93 + 0.1 * height, snow) * mix(1.0, 0.45, wet);
+      gRough = mix(gRough, 0.24, wet * 0.85);
+    }`,
+    roughness: 'roughnessFactor = gRough;',
+    normal: 'normal = normalize((viewMatrix * vec4(normalize(gN + gBump), 0.0)).xyz);',
+  });
+}
+
+/** Flat paving with joints, stains and pits; `map` adds paint. */
+function pavingMaterial(options) {
+  return aerialMaterial(new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0, envMapIntensity: 0.35, polygonOffset: true, ...options }), {
+    uniforms: { uPave: { value: surfaces().concrete } },
+    common: 'uniform sampler2D uPave; vec4 pave;',
+    color: 'pave = texture2D(uPave, vWorldP.xz / 26.0); diffuseColor.rgb *= 0.55 + 0.75 * pave.a;',
+    roughness: 'roughnessFactor *= pave.b;',
+    normal: '{ vec2 b = (pave.xy * 2.0 - 1.0) * 0.6; normal = normalize((viewMatrix * vec4(normalize(vec3(b.x, 1.0, b.y)), 0.0)).xyz); }',
+  });
 }
 
 export class Environment {
   constructor(scene, renderer, { quality }) {
     this.scene = scene; this.renderer = renderer;
-    this.setQuality(quality);
     this.tiles = new Map(); this.queue = [];
     this.light = { ...LIGHT[0] };
 
-    this.ground = aerialMaterial(new THREE.MeshLambertMaterial({ vertexColors: true }), {
+    this.plainGround = aerialMaterial(new THREE.MeshLambertMaterial({ vertexColors: true }), {
       color: `{
         float near = 1.0 - smoothstep(300.0, 2600.0, distance(vWorldP, cameraPosition));
         float n = vnoise(vWorldP.xz * 0.045) * 0.5 + vnoise(vWorldP.xz * 0.19 + 7.0) * 0.32 + vnoise(vWorldP.xz * 0.71 + 3.0) * 0.18 * near;
@@ -150,8 +135,6 @@ export class Environment {
         diffuseColor.rgb *= 0.62 + 0.68 * n + 0.1 * strata;
       }`,
     });
-    this.treeGeo = treeGeometry();
-    this.treeMat = aerialMaterial(new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide }));
 
     this.sun = new THREE.DirectionalLight(0xffffff, 3);
     this.sun.castShadow = true;
@@ -203,22 +186,35 @@ export class Environment {
     this.buildAirfield();
     this.pmrem = new THREE.PMREMGenerator(renderer);
     this.envAt = -1;
+    this.setQuality(quality);
   }
 
   setQuality(q) {
+    if (q === this.quality) return;
+    this.quality = q;
+    const rich = q !== 'low'; // low keeps flat water, sprite clouds and no trees
+    if (rich) {
+      this.richGround ??= groundMaterial();
+      this.richGround.envMap = this.envRT?.texture ?? null;
+      this.ocean ??= new Ocean(this.scene, this.renderer);
+      this.foliage ??= new Foliage(this.scene, this.renderer);
+    }
+    if (this.ocean) this.ocean.mesh.visible = rich;
+    this.water.visible = this.clouds.visible = !rich;
+    shared.uCloudShade.value = rich ? 0.4 : 0;
+    this.ground = rich ? this.richGround : this.plainGround;
     this.radius = q === 'low' ? 6 : q === 'medium' ? 8 : 9;
-    this.trees = q === 'low' ? 0 : q === 'medium' ? 420 : 800;
-    if (this.tiles) this.clearTiles();
+    this.trees = q === 'low' ? 0 : q === 'medium' ? 5000 : 12000;
+    this.clearTiles();
   }
 
   clearTiles() {
-    for (const t of this.tiles.values()) this.dropTile(t);
-    this.tiles.clear(); this.queue = [];
+    for (const [key, t] of this.tiles) { this.dropTile(t); this.foliage?.dropTile(key); }
+    this.tiles.clear(); this.queue = []; this.job = null;
   }
 
   dropTile(t) {
     if (t.mesh) { this.scene.remove(t.mesh); t.mesh.geometry.dispose(); }
-    if (t.trees) { this.scene.remove(t.trees); t.trees.dispose(); }
   }
 
   buildAirfield() {
@@ -231,9 +227,9 @@ export class Environment {
     for (const y of [20, 1968]) for (let x = 6; x < 60; x += 8) c.fillRect(x, y, 4, 60);
     c.fillRect(2, 0, 1.5, 2048); c.fillRect(60.5, 0, 1.5, 2048);
     const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
-    const strip = new THREE.Mesh(new THREE.PlaneGeometry(70, 2600).rotateX(-Math.PI / 2), aerialMaterial(new THREE.MeshLambertMaterial({ map: tex, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -40 })));
+    const strip = new THREE.Mesh(new THREE.PlaneGeometry(70, 2600).rotateX(-Math.PI / 2), pavingMaterial({ map: tex, polygonOffsetFactor: -4, polygonOffsetUnits: -40 }));
     strip.position.set(AIRFIELD.x + 900, AIRFIELD.height + 0.6, -AIRFIELD.s);
-    const apron = new THREE.Mesh(new THREE.PlaneGeometry(230, 1300).rotateX(-Math.PI / 2), aerialMaterial(new THREE.MeshLambertMaterial({ color: 0x4e4e50, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -30 })));
+    const apron = new THREE.Mesh(new THREE.PlaneGeometry(230, 1300).rotateX(-Math.PI / 2), pavingMaterial({ color: 0x5e5e60, polygonOffsetFactor: -3, polygonOffsetUnits: -30 }));
     apron.position.set(AIRFIELD.x + 900 + 260, AIRFIELD.height + 0.5, -AIRFIELD.s);
     this.scene.add(strip, apron);
   }
@@ -284,28 +280,6 @@ export class Environment {
     this.scene.add(this.clouds);
   }
 
-  scatterTrees(tx, tz) {
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-    const mesh = new THREE.InstancedMesh(this.treeGeo, this.treeMat, this.trees);
-    let seed = (Math.imul(tx, 73856093) ^ Math.imul(tz, 19349663)) >>> 0, count = 0;
-    const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
-    for (let i = 0; i < this.trees * 2 && count < this.trees; i++) {
-      const x = (tx + rnd()) * TILE, z = (tz + rnd()) * TILE, r = rnd();
-      if (noise(x / 640 + 50, z / 640) < 0.42 + r * 0.16) continue;
-      const h = heightAt(x, z);
-      if (h < 9 || h > 640 || Math.abs(heightAt(x + 8, z) - h) > 7) continue;
-      if (Math.abs(x - AIRFIELD.x - 900) < AIRFIELD.halfWidth + 60 && Math.abs(-z - AIRFIELD.s) < AIRFIELD.halfLength + 60) continue;
-      const k = 0.8 + rnd() * 0.9;
-      m.compose(p.set(x, h - 1.5, z), q.setFromAxisAngle(up, rnd() * 6), s.set(k, k * (0.9 + rnd() * 0.5), k));
-      mesh.setMatrixAt(count, m);
-      mesh.setColorAt(count++, rnd() < 0.16 ? col.setHex(0x9a6a24) : col.setHSL(0.31, 0.3, 0.1 + rnd() * 0.07));
-    }
-    mesh.count = count;
-    mesh.frustumCulled = false;
-    this.scene.add(mesh);
-    return mesh;
-  }
-
   /** Schedule missing or wrong-resolution tiles, nearest first. */
   refreshTiles(cam) {
     const cx = Math.floor(cam.x / TILE), cz = Math.floor(cam.z / TILE), R = this.radius, want = new Set();
@@ -321,19 +295,28 @@ export class Environment {
       const t = this.tiles.get(key);
       if (!t || t.n !== n) this.queue.push({ key, tx, tz, n, dist });
     }
-    for (const [key, t] of this.tiles) if (!want.has(key)) { this.dropTile(t); this.tiles.delete(key); }
+    for (const [key, t] of this.tiles) if (!want.has(key)) { this.dropTile(t); this.foliage?.dropTile(key); this.tiles.delete(key); }
     this.queue.sort((a, b) => a.dist - b.dist);
     if (this.job && !want.has(this.job.key)) this.job = null;
   }
 
-  finish(job, geometry) {
+  /** Terrain first, then the forest standing on it. Trees survive a change of terrain detail. */
+  * work(job) {
+    const geometry = yield* buildTile(job.tx, job.tz, job.n);
+    const wooded = job.n >= 50 && this.trees && !this.foliage.tiles.has(job.key);
+    return { geometry, forest: wooded ? yield* this.foliage.scatter(job.tx, job.tz, TILE, this.trees) : null };
+  }
+
+  finish(job, { geometry, forest }) {
     const old = this.tiles.get(job.key);
     if (old) this.dropTile(old);
     const mesh = new THREE.Mesh(geometry, this.ground);
     mesh.position.set(job.tx * TILE, 0, job.tz * TILE);
     mesh.updateMatrixWorld(); mesh.matrixAutoUpdate = false;
     this.scene.add(mesh);
-    this.tiles.set(job.key, { mesh, n: job.n, trees: job.n >= 50 && this.trees ? this.scatterTrees(job.tx, job.tz) : null });
+    this.tiles.set(job.key, { mesh, n: job.n });
+    if (forest) this.foliage.addTile(job.key, forest);
+    else if (job.n < 50) this.foliage?.dropTile(job.key);
   }
 
   pump(budgetMs) {
@@ -342,7 +325,7 @@ export class Environment {
       if (!this.job) {
         const next = this.queue.shift();
         if (!next) return true;
-        this.job = { ...next, gen: buildTile(next.tx, next.tz, next.n) };
+        this.job = { ...next, gen: this.work(next) };
       }
       const r = this.job.gen.next();
       if (r.done) { this.finish(this.job, r.value); this.job = null; }
@@ -364,6 +347,8 @@ export class Environment {
     shared.uSunDir.value.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
     this.sun.color.copy(shared.uSunColor.value); this.sun.intensity = mix(a.power, b.power);
     this.fill.color.copy(a.fill).lerp(b.fill, k); this.fill.intensity = mix(a.fillPower, b.fillPower);
+    shared.uSunLight.value.copy(this.sun.color).multiplyScalar(this.sun.intensity / Math.PI);
+    shared.uFill.value.copy(this.fill.color).multiplyScalar(this.fill.intensity / Math.PI);
 
     if (Math.abs(t - this.envAt) > 0.08 || this.envAt < 0) { // refresh reflections as the light changes
       this.envAt = t;
@@ -377,6 +362,7 @@ export class Environment {
       const rt = this.pmrem.fromScene(s, 0, 0.1, 100);
       this.envRT?.dispose(); this.envRT = rt;
       this.scene.environment = rt.texture;
+      if (this.richGround) this.richGround.envMap = rt.texture;
       this.scene.environmentIntensity = 0.65;
       dome.material.dispose();
     }
@@ -388,6 +374,7 @@ export class Environment {
     this.sun.target.position.copy(focus);
     this.sun.position.copy(focus).addScaledVector(shared.uSunDir.value, 60);
     this.water.position.set(Math.round(camera.position.x / 1000) * 1000, 0, Math.round(camera.position.z / 1000) * 1000);
+    if (this.quality !== 'low') { this.ocean.update(dt, camera); this.foliage.update(dt, camera, this.quality === 'high'); }
     this.timer = (this.timer ?? 0) - dt;
     if (this.timer <= 0) { this.timer = 0.4; this.refreshTiles(camera.position); }
     this.pump(budget);
@@ -404,5 +391,3 @@ export class Environment {
     onProgress?.(1);
   }
 }
-
-

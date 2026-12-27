@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FX_LAYER } from './vapour.js';
 
 const MAX = 6000;
 const rnd = (a = 1) => (Math.random() - 0.5) * 2 * a;
@@ -33,6 +34,7 @@ export class Particles {
         }`,
     }));
     this.mesh.frustumCulled = false; this.mesh.renderOrder = 5;
+    this.mesh.layers.set(FX_LAYER);
     scene.add(this.mesh);
   }
 
@@ -99,6 +101,7 @@ export class Ribbon {
       }`,
     }));
     this.mesh.frustumCulled = false;
+    this.mesh.layers.set(FX_LAYER);
     scene.add(this.mesh);
   }
 

@@ -46,6 +46,25 @@ A standard gamepad also works. **Open Skies** on the menu is an endless dogfight
   line-of-sight rotation rate, with real g and gimbal limits.
 - **Fairness:** enemy pilots fly the same airframe through the same equations as you.
 
+## The light
+
+Every image is computed from physical models at run time. There are no texture, model or sound files.
+
+- **Materials:** aircraft, buildings, terrain and paving use metalness and roughness shading, with
+  generated colour, normal, roughness and ambient occlusion maps.
+- **Ocean:** 132 plane waves drawn from the JONSWAP wind-sea spectrum, each moving at the deep-water
+  rate ω² = gk. Foam forms where the surface folds over itself (Jacobian near zero), and
+  Beer–Lambert absorption turns deep water blue and shallows green.
+- **Forest:** spruce, birch and shrubs grown by branching rules, swaying in the wind. Distant trees are
+  billboards photographed from the same meshes and lit by the same function.
+- **Vapour:** clouds are ray-marched through 3D noise, with self-shadowing and forward scattering.
+  The same method draws condensation over a hard-pulled wing and the cone near Mach 1.
+
+![Pulling 7 g through the gorge](docs/gorge.jpg)
+
+If the frame rate stays below 45, the game lowers its resolution by itself. **Settings → Graphics → Low**
+removes the forest and uses flat water and simple clouds, for older graphics chips.
+
 ## Develop
 
 ```sh

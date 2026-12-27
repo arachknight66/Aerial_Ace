@@ -71,6 +71,12 @@ const assert = require('node:assert');
   await page.waitForFunction(() => aerialAce.world.livingEnemies.length > 0, null, { timeout: 30000 });
   ok('endless mode spawns a wave');
 
+  for (const quality of ['medium', 'high', 'low']) { // software rendering is slow, so a couple of frames each
+    await page.evaluate((q) => { const s = aerialAce.stage; s.setQuality(q); s.adaptive = false; s.renderer.setPixelRatio(0.4); s.composer?.setPixelRatio(0.4); aerialAce.f0 = s.renderer.info.render.frame; }, quality);
+    await page.waitForFunction(() => aerialAce.stage.renderer.info.render.frame > aerialAce.f0 + 40, null, { timeout: 60000, polling: 250 });
+  }
+  ok('ocean, forest, ray-marched vapour: every graphics setting draws');
+
   assert.deepEqual(errors, []); assert.deepEqual(external, []);
   ok('no console errors, no network requests');
   await browser.close();
