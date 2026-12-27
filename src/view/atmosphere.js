@@ -16,6 +16,8 @@ export const shared = {
   uFog: { value: 0.00006 },
   uWeather: { value: null }, // cloud coverage, tiling every 23 km
   uCloudShade: { value: 0 },
+  uCover: { value: 0 }, // extra cloud over this map
+  uLit: { value: 0.28 }, // share of windows with the light on
   // Last frame, for screen-space reflections: colour, with distance in alpha.
   uPast: { value: null }, uPastVP: { value: new THREE.Matrix4() }, uPastOn: { value: 0 },
 };
@@ -29,7 +31,8 @@ export const SKY_FN = /* glsl */`
     vec2 q = vec2(acos(clamp(dot(h, sunH), -1.0, 1.0)) / 3.14159, sqrt(asin(clamp(d.y, 0.0, 1.0)) / 1.5708));
     vec4 s = texture2D(uSkyLut, q * (47.0 / 48.0) + 0.5 / 48.0);
     float mu = dot(d, uSunDir);
-    return s.rgb + uMieTint * s.a * 0.0312 / pow(1.6084 - 1.56 * mu, 1.5);
+    vec3 haze = uMieTint * s.a * 0.0312 / pow(1.6084 - 1.56 * mu, 1.5);
+    return s.rgb + haze / (1.0 + 1.9 * max(haze.r, max(haze.g, haze.b))); // the glow saturates, as it does on a retina, instead of whiting out
   }
   /** Light from the whole sky falling on a surface facing n, divided by pi. */
   vec3 skyLight(vec3 n) {
@@ -43,8 +46,8 @@ export const SKY_FN = /* glsl */`
     vec3 f = 1.0 - exp(-pow(dist * uFog * mix(0.4, 1.0, lowAir), 1.35) - dist * vec3(5.8e-6, 13.6e-6, 33.1e-6));
     return mix(color, skyColor(normalize(vec3(v.x, max(v.y, 0.0) * 0.6 + 0.02, v.z))), f);
   }
-  uniform sampler2D uWeather; uniform float uCloudShade;
-  float coverage(vec2 xz) { return texture2D(uWeather, (xz + vec2(uTime * 9.0, 0.0)) / 23000.0).r; }
+  uniform sampler2D uWeather; uniform float uCloudShade, uCover;
+  float coverage(vec2 xz) { return texture2D(uWeather, (xz + vec2(uTime * 9.0, 0.0)) / 23000.0).r + uCover; }
   /** Soft shadow the cloud deck casts on whatever lies below it, along the sun ray. */
   float cloudShade(vec3 p) {
     if (uCloudShade <= 0.0) return 1.0;

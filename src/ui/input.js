@@ -1,10 +1,13 @@
 import { Vector3, Quaternion, Euler } from 'three';
 import { steerToward, terrainPush } from '../sim/autopilot.js';
+import { MANEUVERS, comboFor } from '../sim/maneuver.js';
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const fwd = new Vector3(), right = new Vector3(), up = new Vector3(), q = new Quaternion(), e = new Euler();
 const LOW_FLYING = { margin: 38, perSecond: 13, ahead: [0.7, 1.5, 2.5], softness: 70 };
 const GAME_KEYS = new Set(['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Slash', 'Quote']);
+
+const TAPS = { KeyW: 'W', ArrowUp: 'W', KeyS: 'S', ArrowDown: 'S', KeyA: 'A', ArrowLeft: 'A', KeyD: 'D', ArrowRight: 'D' }, PAD_TAPS = { 12: 'W', 13: 'S', 14: 'A', 15: 'D' };
 
 /** Keyboard, mouse and gamepad, reduced to one set of stick commands. */
 export class Input {
@@ -13,14 +16,16 @@ export class Input {
     this.keys = new Set(); this.pressed = new Set(); this.buttons = new Set(); this.padPrev = [];
     this.look = new Quaternion(); // where the pilot is looking; the jet chases it in mouse mode
     this.active = false; this.dx = this.dy = 0;
+    this.combo = { open: false, taps: '', since: 0 }; this.muted = new Set(); this.nudge = 0; this.queued = null;
     addEventListener('keydown', (ev) => {
       if (!this.active || ev.ctrlKey || ev.metaKey) return;
       if (GAME_KEYS.has(ev.code)) ev.preventDefault();
+      if (!ev.repeat && TAPS[ev.code]) { if (this.keys.has(this.comboKey)) { this.muted.add(ev.code); this.tap(TAPS[ev.code]); } else this.nudge = 999; }
       if (!ev.repeat) this.pressed.add(ev.code);
       this.keys.add(ev.code);
     });
-    addEventListener('keyup', (ev) => this.keys.delete(ev.code));
-    addEventListener('blur', () => { this.keys.clear(); this.buttons.clear(); });
+    addEventListener('keyup', (ev) => { this.keys.delete(ev.code); this.muted.delete(ev.code); });
+    addEventListener('blur', () => { this.keys.clear(); this.muted.clear(); this.buttons.clear(); });
     addEventListener('mousemove', (ev) => {
       if (!this.locked) return;
       this.dx += clamp(ev.movementX, -300, 300); this.dy += clamp(ev.movementY, -300, 300);
@@ -43,7 +48,39 @@ export class Input {
     try { this.canvas.requestPointerLock()?.catch?.(() => {}); } catch { /* keyboard still works */ }
   }
 
-  reset(quat) { this.look.copy(quat); this.pressed.clear(); this.keys.clear(); this.buttons.clear(); this.dx = this.dy = 0; }
+  reset(quat) { this.look.copy(quat); this.pressed.clear(); this.keys.clear(); this.muted.clear(); this.buttons.clear(); this.dx = this.dy = 0; this.combo.taps = ''; this.combo.open = false; this.queued = null; }
+
+  // ---------------------------------------------------------------- manoeuvre combos
+
+  /** Hold this and tap directions. Q is the rudder in Expert, so there it is Z. */
+  get comboKey() { return this.simple ? 'KeyQ' : 'KeyZ'; }
+
+  down(code) { return this.keys.has(code) && !this.muted.has(code); }
+
+  tap(letter) {
+    const c = this.combo, ids = Object.values(MANEUVERS);
+    c.taps += letter; c.since = 0;
+    if (!ids.some((m) => m.keys.startsWith(c.taps))) c.taps = letter;
+    if (comboFor(c.taps) && !ids.some((m) => m.keys !== c.taps && m.keys.startsWith(c.taps))) this.commit();
+  }
+
+  commit() { const id = comboFor(this.combo.taps); this.combo.taps = ''; if (id) this.queued = id; }
+
+  /** Finish a combo that could still grow (loop, kulbit) once the hand pauses or lets go, and notice the pilot taking over. */
+  tricks(player, dt) {
+    const c = this.combo, held = this.keys.has(this.comboKey);
+    c.since += dt;
+    if (c.taps && ((c.open && !held) || (comboFor(c.taps) && c.since > 0.32))) this.commit();
+    if (c.since > 1.2 && !held) c.taps = '';
+    c.open = held;
+    const out = { trick: this.queued }; this.queued = null;
+    if (player.trick) {
+      if (player.trick.time < 0.35) this.nudge = 0; else this.nudge += Math.abs(this.dx) + Math.abs(this.dy);
+      if (this.nudge > 160 && !out.trick) out.stopTrick = true;
+      player.trick.view(this.look); this.dx = this.dy = 0;
+    } else this.nudge = 0;
+    return out;
+  }
 
   take(...codes) { return codes.map((c) => this.pressed.delete(c)).some(Boolean); }
 
@@ -56,6 +93,8 @@ export class Input {
       x: dead(pad.axes[0]), y: dead(pad.axes[1]), burner: pad.buttons[7]?.value > 0.4, brake: pad.buttons[6]?.value > 0.4,
       yaw: (down(5) ? 1 : 0) - (down(4) ? 1 : 0), gun: down(0), missile: hit(1), flare: hit(2), next: hit(3), view: hit(11), pause: hit(9), track: down(10),
     };
+    for (const i in PAD_TAPS) if (hit(i)) this.tap(PAD_TAPS[i]);
+    if (this.trickOn && (Math.abs(out.x) > 0.5 || Math.abs(out.y) > 0.5)) this.nudge = 999;
     this.padPrev = pad.buttons.map((b) => b.pressed);
     return out;
   }
@@ -63,7 +102,12 @@ export class Input {
   get simple() { return this.settings.scheme !== 'expert'; }
 
   /** Writes the player's stick and returns this frame's discrete actions. */
-  update(player, dt) { return this.simple ? this.updateSimple(player, dt) : this.updateExpert(player, dt); }
+  update(player, dt) {
+    this.trickOn = Boolean(player.trick);
+    const trick = this.tricks(player, dt), kept = this.trickOn && !trick.stopTrick ? this.look.clone() : null, cmd = this.simple ? this.updateSimple(player, dt) : this.updateExpert(player, dt);
+    if (kept) { this.look.copy(kept); this.byKeys = false; } // the camera stays with the manoeuvre
+    return Object.assign(cmd, trick);
+  }
 
   /**
    * Simple controls: say where to go and the jet works out how. Mouse, arrow keys, A/D
@@ -71,7 +115,7 @@ export class Input {
    * staying out of the ground are automatic.
    */
   updateSimple(player, dt) {
-    const k = (...codes) => codes.some((c) => this.keys.has(c)), pad = this.pad(), c = player.controls, inv = this.settings.invert ? -1 : 1;
+    const k = (...codes) => codes.some((c) => this.down(c)), pad = this.pad(), c = player.controls, inv = this.settings.invert ? -1 : 1;
     const x = clamp((k('KeyD', 'ArrowRight') ? 1 : 0) - (k('KeyA', 'ArrowLeft') ? 1 : 0) + (pad?.x ?? 0), -1, 1);
     const y = clamp((k('ArrowUp') ? 1 : 0) - (k('ArrowDown') ? 1 : 0) - (pad?.y ?? 0) * 1, -1, 1) * inv;
     fwd.set(0, 0, -1).applyQuaternion(this.look);
@@ -103,7 +147,7 @@ export class Input {
 
   /** Expert controls: the stick is yours, including the mistakes. */
   updateExpert(player, dt) {
-    const k = (c) => this.keys.has(c), pad = this.pad(), c = player.controls;
+    const k = (c) => this.down(c), pad = this.pad(), c = player.controls;
     const inv = this.settings.invert ? -1 : 1;
     let pitch = ((k('KeyS') || k('ArrowDown') ? 1 : 0) - (k('KeyW') || k('ArrowUp') ? 1 : 0)) * inv + (pad ? pad.y * inv : 0);
     let roll = (k('KeyD') || k('ArrowRight') ? 1 : 0) - (k('KeyA') || k('ArrowLeft') ? 1 : 0) + (pad ? pad.x : 0);
@@ -133,7 +177,7 @@ export class Input {
     }
     this.dx = this.dy = 0;
     c.burner = k('ShiftLeft') || k('ShiftRight') || pad?.burner ? 1 : 0;
-    c.brake = k('KeyX') || k('KeyZ') || pad?.brake ? 1 : 0;
+    c.brake = k('KeyX') || pad?.brake ? 1 : 0;
 
     return {
       gun: k('Space') || this.buttons.has(0) && this.locked || pad?.gun,

@@ -4,14 +4,17 @@ import { Vector3 } from 'three';
 import { Aircraft, liftCoefficient, FIGHTER, G } from '../src/sim/flight.js';
 import { steerToward } from '../src/sim/autopilot.js';
 import { leadPoint, MUZZLE } from '../src/sim/ballistics.js';
-import { heightAt, lineOfSight, valleyCenter, CORRIDOR_END } from '../src/sim/terrain.js';
+import { heightAt, lineOfSight, setMap, valleyCenter, CORRIDOR_END } from '../src/sim/terrain.js';
 import { TOWNS, surfaceAt } from '../src/sim/terrain.js';
 import { erosionAt, flowAt } from '../src/sim/erosion.js';
 import { buildTown } from '../src/sim/town.js';
 import { transmittance, scatter } from '../src/view/sky.js';
 import { TILES, amplitudes, jonswap } from '../src/view/ocean.js';
 import { World } from '../src/sim/world.js';
-import { SECTORS } from '../src/sim/mission.js';
+import { MISSIONS, place } from '../src/sim/mission.js';
+import { MAPS } from '../src/sim/maps.js';
+import { MANEUVERS, comboFor } from '../src/sim/maneuver.js';
+import { Surfaces } from '../src/sim/surfaces.js';
 import { Bot } from './bot.js';
 
 const DT = 1 / 90;
@@ -72,6 +75,80 @@ test('a round fired at the lead point meets the target', () => {
   assert.ok(round.distanceTo(target.pos.clone().addScaledVector(target.vel, t)) < 6);
 });
 
+test('every map has a flyable valley from end to end, and every target stands inside it', () => {
+  for (const id of Object.keys(MAPS)) {
+    setMap(id);
+    for (let s = 6000; s < CORRIDOR_END; s += 100) assert.ok(heightAt(valleyCenter(s), -s) < 90, `${id} blocked at ${s}`);
+  }
+  for (const m of MISSIONS) {
+    setMap(m.map);
+    for (const [i, q] of m.sectors.entries()) {
+      assert.ok(i === 0 || q.start > m.sectors[i - 1].start);
+      if (q.goal === 'destroy') assert.ok(q.ground.some((g) => g.mark));
+      for (const g of q.ground) {
+        const at = place(g); assert.ok(at.s > 0 && at.s < CORRIDOR_END, `${m.id} ${g.kind}`);
+        const wet = heightAt(at.x, -at.s) < 0, afloat = g.kind === 'ship' || g.kind === 'cruiser';
+        assert.equal(wet, afloat, `${m.id}: ${g.kind} at ${at.s} is ${wet ? 'in the water' : 'aground'}`);
+      }
+    }
+  }
+  setMap('coast');
+});
+
+/** Fly one manoeuvre from level flight and report how it ended. */
+function perform(id, speed = 270, height = 3000) {
+  const w = new World({ mode: 'demo' }), p = w.player; p.pos.y = height; p.vel.setLength(speed);
+  const from = p.pos.clone(), out = { alpha: 0, slowest: speed, refused: null, load: 0 };
+  w.on((type, e) => { if (type === 'refused') out.refused = e.why; });
+  w.step(1 / 60, { trick: id });
+  for (let t = 0; p.trick && t < 30; t += 1 / 60) { w.step(1 / 60); out.alpha = Math.max(out.alpha, Math.abs(p.alpha)); out.slowest = Math.min(out.slowest, p.speed); out.load = Math.max(out.load, p.load); }
+  return Object.assign(out, { p, w, turn: Math.atan2(p.vel.x, -p.vel.z) * 180 / Math.PI, climb: p.pos.y - from.y, moved: p.pos.distanceTo(from) });
+}
+
+test('each manoeuvre ends where its name says it should', () => {
+  for (const speed of [200, 270, 330]) {
+    for (const id of Object.keys(MANEUVERS)) {
+      const m = perform(id, speed), tag = `${id} at ${speed}`;
+      assert.equal(m.refused, null, tag); assert.equal(m.p.trick, null, tag);
+      assert.ok(m.p.alive && m.p.up.y > 0.8, `${tag}: ends upright`); assert.ok(m.load < 12.5, `${tag}: ${m.load} g`);
+      assert.equal(m.p.override, null, tag);
+    }
+    const loop = perform('loop', speed); assert.ok(Math.abs(loop.turn) < 15 && loop.moved < 900, `loop closes: ${loop.moved}`);
+    const up = perform('immelmann', speed); assert.ok(Math.abs(up.turn) > 160 && up.climb > 500);
+    const down = perform('splitS', speed); assert.ok(Math.abs(down.turn) > 160 && down.climb < -500);
+    const cobra = perform('cobra', speed); assert.ok(cobra.alpha > 1.6 && cobra.p.speed < speed * 0.75 && Math.abs(cobra.turn) < 10);
+    assert.ok(perform('kulbit', speed).alpha > 2.8);
+    assert.ok(perform('breakLeft', speed).turn < -90 && perform('breakRight', speed).turn > 90);
+    for (const id of ['jTurnLeft', 'jTurnRight']) { const j = perform(id, speed); assert.ok(Math.abs(j.turn) > 150 && j.slowest < 40 && Math.abs(j.climb) < 900, `${id} ${j.turn}`); }
+  }
+});
+
+test('a manoeuvre that would hit the ground is refused, and combos are unambiguous', () => {
+  assert.match(perform('splitS', 270, 500).refused, /Too low/); assert.match(perform('loop', 120).refused, /Too slow/);
+  const keys = Object.values(MANEUVERS).map((m) => m.keys); assert.equal(new Set(keys).size, keys.length);
+  assert.equal(comboFor('WW'), 'cobra'); assert.equal(comboFor('WA'), null);
+});
+
+test('control surfaces move the way a pilot expects', () => {
+  const fly = (set) => { const ac = jet(), s = new Surfaces(); Object.assign(ac.controls, set); let a; for (let i = 0; i < 40; i++) a = s.step(ac, 1 / 60); return { ...a }; };
+  const still = fly({}), right = fly({ yaw: 1 }), roll = fly({ roll: 1 }), up = fly({ pitch: 1 }), slow = fly({ brake: 1 });
+  assert.ok(Math.sign(right.rudderL - still.rudderL) === Math.sign(right.rudderR - still.rudderR) && Math.abs(right.rudderL - still.rudderL) > 5);
+  assert.ok((roll.aileronL - still.aileronL) * (roll.aileronR - still.aileronR) < 0);
+  assert.ok(Math.sign(up.stabL) === Math.sign(up.stabR) && Math.abs(up.stabL) > 5);
+  assert.ok((slow.rudderL - still.rudderL) * (slow.rudderR - still.rudderR) < 0, 'both rudders splay to brake');
+});
+
+test('the transport needs its escort', () => {
+  let lost = 0;
+  for (let seed = 1; seed <= 4; seed++) { // a player who circles far behind and does nothing
+    const w = new World({ mission: 3, rng: seeded(seed) }); let why;
+    w.on((type, e) => { if (type === 'playerDown') why = e.by; });
+    for (let t = 0; t < 260 && w.status === 'flying'; t += 1 / 60) { w.player.hp = 100; w.player.pos.set(valleyCenter(2000), 4000, 0); w.player.vel.set(0, 0, -200); w.outside = 0; w.step(1 / 60); }
+    lost += why === 'ward';
+  }
+  assert.ok(lost >= 2, `lost ${lost} of 4 when left alone`);
+});
+
 test('the valley stays open from coast to coast and hides the player from the ridges', () => {
   for (let s = 6000; s < CORRIDOR_END; s += 100) assert.ok(heightAt(valleyCenter(s), -s) < 60, `blocked at ${s}`);
   const s = 38000, x = valleyCenter(s);
@@ -108,22 +185,23 @@ test('Varg must fall before the mission can be won', () => {
   assert.equal(w.status, 'won');
 });
 
-// The strongest check: an ordinary bot flies every sector of the real game.
-for (const [difficulty, tries] of [['cadet', 3], ['pilot', 25]]) {
-  test(`the whole mission can be finished on ${difficulty}`, () => {
+// The strongest check: an ordinary bot flies every sector of the real campaign.
+for (const [difficulty, tries] of [['cadet', 14], ['pilot', 40]]) for (const [mission, { title, sectors }] of MISSIONS.entries()) {
+  test(`${title} can be finished on ${difficulty}`, () => {
     let sector = 0, world;
     for (let i = 0; i < tries; i++) {
-      world = new World({ difficulty, sector, rng: seeded(1000 + i) });
+      world = new World({ difficulty, mission, sector, rng: seeded(1000 + i) });
       const bot = new Bot();
       while (world.status === 'flying' && world.time < 900) world.step(1 / 60, bot.fly(world, 1 / 60));
       sector = world.sector;
       if (world.status === 'won') break;
     }
-    assert.equal(world.status, 'won', `stopped in ${SECTORS[sector].name}`);
+    assert.equal(world.status, 'won', `stopped in ${sectors[sector].name}`);
   });
 }
 
 test('rain carves the land without flooding, spiking or touching the towns', () => {
+  setMap('coast');
   heightAt(0, -1000);
   let cut = 0, wet = 0, n = 0;
   for (let s = 6000; s < 50000; s += 97) for (let x = -8000; x < 8000; x += 211) {

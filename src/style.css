@@ -12,6 +12,16 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 h1 { font-size: clamp(44px, min(8.2vw, 12vh), 116px); line-height: .92; letter-spacing: -.035em; font-weight: 700; }
 h2 { font-size: clamp(30px, 4.4vw, 56px); line-height: 1.05; letter-spacing: -.02em; }
 .lede { max-width: 44ch; margin-top: 18px; color: var(--ink); }
+.story .lede { max-width: 56ch; margin-top: 14px; }
+.story .goal { color: var(--amber); }
+.when { color: var(--dim); font: 14px/1.6 "B612 Mono", monospace; margin-top: 8px; }
+.missions { list-style: none; padding: 0; display: grid; gap: 2px; max-width: 640px; counter-reset: m; }
+.mission { display: grid; grid-template-columns: 2ch 1fr; column-gap: 16px; width: 100%; padding: 8px 14px; margin-left: -14px; counter-increment: m; }
+.mission::before { content: counter(m); grid-row: span 2; font: 700 22px/1.3 B612, sans-serif; color: var(--amber); }
+.mission b { font-size: 19px; line-height: 1.35; }
+.mission span { font-size: 14px; color: var(--dim); }
+.mission:not(:disabled):hover { background: rgba(255, 196, 107, .14); }
+.mission:disabled { cursor: default; opacity: .5; }
 .menu { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; text-align: left; }
 :focus-visible { outline: 2px solid var(--amber); outline-offset: 4px; }

@@ -27,7 +27,9 @@ const assert = require('node:assert');
   assert.equal(await get(() => aerialAce.settings.difficulty), 'cadet');
   ok('menus');
 
-  await page.getByRole('button', { name: 'Fly the mission' }).click();
+  await page.getByRole('button', { name: 'Manoeuvres' }).click(); await page.getByText('Stand on the tail').waitFor(); await page.getByRole('button', { name: 'Back' }).click();
+  await page.getByRole('button', { name: 'Start the campaign' }).click(); await page.getByText('Eleven pilots have flown').waitFor({ timeout: 45000 });
+  await page.getByRole('button', { name: 'Take off' }).click();
   await until('playing');
   assert.equal(await get(() => aerialAce.input.locked), true);
   const x0 = await get(() => aerialAce.world.player.forward.x);
@@ -53,6 +55,16 @@ const assert = require('node:assert');
   await page.waitForFunction(() => Math.abs(aerialAce.world.player.right.y) < 0.08 && Math.abs(aerialAce.world.player.forward.y) < 0.15, null, { timeout: 30000 });
   ok('simple controls: one key turns, letting go levels out');
 
+  await get(() => { const p = aerialAce.world.player; p.vel.setLength(260); });
+  await page.keyboard.down('KeyQ'); await page.keyboard.press('KeyW'); await page.keyboard.press('KeyW'); await page.keyboard.up('KeyQ');
+  await page.waitForFunction(() => aerialAce.world.player.trick?.id === 'cobra'); await page.waitForFunction(() => aerialAce.world.player.alpha > 1.2, null, { timeout: 15000 });
+  await page.waitForFunction(() => !aerialAce.world.player.trick, null, { timeout: 30000 });
+  await get(() => { aerialAce.world.player.vel.setLength(260); });
+  await page.keyboard.down('KeyQ'); await page.keyboard.press('KeyS'); await page.keyboard.press('KeyS'); await page.keyboard.up('KeyQ');
+  await page.waitForFunction(() => aerialAce.world.player.trick?.id === 'loop' && aerialAce.world.player.trick.time > 0.6, null, { timeout: 15000 });
+  await page.keyboard.press('KeyD'); await page.waitForFunction(() => !aerialAce.world.player.trick, null, { timeout: 15000 });
+  ok('key combos: a cobra stands on its tail, steering breaks off a loop');
+
   await get(() => { aerialAce.settings.scheme = 'expert'; });
   await page.mouse.click(800, 270, { button: 'right' }); await page.waitForFunction(() => aerialAce.world.player.missiles === 15);
   await page.keyboard.press('KeyM'); await page.waitForFunction(() => !aerialAce.settings.mouse);
@@ -75,8 +87,15 @@ const assert = require('node:assert');
   ok('victory screen and saved score');
 
   await page.getByRole('button', { name: 'Quit to menu' }).click(); await until('menu');
-  await page.getByRole('button', { name: /Continue from/ }).waitFor();
-  await page.getByRole('button', { name: /Open Skies/ }).click(); await until('playing');
+  await page.getByRole('button', { name: /Continue: The Glass Road/ }).waitFor();
+  await page.getByRole('button', { name: 'Campaign' }).click(); assert.equal(await page.locator('.mission:not(:disabled)').count(), 2);
+  await page.getByRole('button', { name: 'Back' }).click();
+  for (const place of ['Tamarisk Basin', 'Vardholm', 'Skarn Fjord']) { // every map builds and draws
+    await page.getByRole('button', { name: /Open Skies/ }).click(); await page.getByRole('button', { name: place }).click(); await page.getByRole('button', { name: 'Take off' }).click(); await until('playing');
+    await page.waitForFunction((t) => aerialAce.world.time > t, 0.3, { timeout: 20000 });
+    if (place !== 'Skarn Fjord') { await page.keyboard.press('KeyP'); await until('paused'); await page.getByRole('button', { name: 'Quit to menu' }).click(); await until('menu'); }
+  }
+  ok('campaign unlocks the next mission, and all maps load');
   await page.waitForFunction(() => aerialAce.world.livingEnemies.length > 0, null, { timeout: 30000 });
   ok('endless mode spawns a wave');
 

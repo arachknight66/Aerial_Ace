@@ -2,9 +2,11 @@ import { Vector3, Quaternion } from 'three';
 import { Aircraft, G } from './flight.js';
 import { Pilot } from './pilot.js';
 import { leadPoint, closestApproach, proportionalNavigation, MUZZLE } from './ballistics.js';
-import { surfaceAt, lineOfSight, valleyCenter, CORRIDOR_END } from './terrain.js';
+import { surfaceAt, lineOfSight, valleyCenter, setMap, CORRIDOR_END } from './terrain.js';
+import { Maneuver } from './maneuver.js';
+import { steerToward } from './autopilot.js';
 import { DIFFICULTY, PLAYER, GUN, MISSILE, GROUND } from './config.js';
-import { SECTORS, sectorAt } from './mission.js';
+import { openMission, place, sectorAt } from './mission.js';
 
 const FWD = new Vector3(0, 0, -1), UP = new Vector3(0, 1, 0);
 const a = new Vector3(), b = new Vector3(), rel = new Vector3(), move = new Vector3(), acc = new Vector3();
@@ -15,9 +17,13 @@ let nextId = 1;
  * happened through `emit`, so it runs identically in the browser and in tests.
  */
 export class World {
-  constructor({ difficulty = 'pilot', mode = 'campaign', sector = 0, rng = Math.random, score = 0, kills = 0 } = {}) {
+  constructor({ difficulty = 'pilot', mode = 'campaign', mission = 0, map = null, hour, from = null, sector = 0, rng = Math.random, score = 0, kills = 0 } = {}) {
     this.diff = DIFFICULTY[difficulty];
     this.mode = mode; this.rng = rng;
+    this.missionIndex = mission; this.hour = hour; this.from = from; this.mission = mode === 'campaign' ? openMission(mission) : null;
+    if (this.mission) this.hour = this.mission.hour; else if (map) setMap(map);
+    this.sectors = this.mission?.sectors ?? []; this.exit = this.mission?.exit ?? CORRIDOR_END;
+    this.ward = null; this.goalAt = null; this.wardCool = 7;
     this.listeners = [];
     this.time = 0; this.score = score; this.kills = kills;
     this.shots = 0; this.hits = 0;
@@ -28,7 +34,8 @@ export class World {
     this.wave = 0; this.waveTimer = 3;
     this.aceDown = false; this.samTimer = 0;
     this.spawnPlayer();
-    if (mode === 'campaign') for (let i = sector; i < SECTORS.length; i++) this.placeGround(i);
+    for (let i = sector; i < this.sectors.length; i++) this.placeGround(i);
+    if (this.sectors[sector]?.ward) this.spawnWard();
   }
 
   on(fn) { this.listeners.push(fn); }
@@ -40,35 +47,56 @@ export class World {
   // ---------------------------------------------------------------- setup
 
   spawnPlayer() {
-    const s = this.mode === 'endless' ? 27000 : this.sector ? SECTORS[this.sector].start + 150 : -600;
+    const s = this.from ?? (this.mode === 'endless' ? 27000 : this.sector || this.sectors[0]?.start ? this.sectors[this.sector].start + 150 : -600);
     const x = valleyCenter(s);
     const y = Math.max(650, surfaceAt(x, -s) + 500);
     const p = new Aircraft({ pos: new Vector3(x, y, -s), speed: 270 });
     Object.assign(p, {
       id: nextId++, kind: 'player', side: 'us', alive: true, hp: PLAYER.hp, radius: 6,
       gunAmmo: PLAYER.gunAmmo, missiles: PLAYER.missiles, rails: Array(PLAYER.rails).fill(0),
-      flareCount: PLAYER.flares, flareCool: 0, gunTimer: 0, target: null, lock: 0, sinceHit: 99,
+      flareCount: PLAYER.flares, flareCool: 0, gunTimer: 0, target: null, lock: 0, sinceHit: 99, trick: null,
     });
     this.player = p;
   }
 
   placeGround(index) {
-    for (const g of SECTORS[index].ground) {
-      const spec = GROUND[g.kind];
-      const z = -g.s;
+    for (const g of this.sectors[index].ground) {
+      const spec = GROUND[g.kind], at = place(g);
+      const z = -at.s;
       this.ground.push({
-        id: nextId++, kind: g.kind, side: 'them', sector: index, alive: true, isGround: true,
+        id: nextId++, kind: g.kind, mark: Boolean(g.mark), side: 'them', sector: index, alive: true, isGround: true,
         hp: spec.hp, radius: spec.radius, spec, vel: new Vector3(),
-        pos: new Vector3(g.x, surfaceAt(g.x, z) + 5, z),
+        pos: new Vector3(at.x, surfaceAt(at.x, z) + (spec.lift ?? 5), z), yaw: -Math.atan((valleyCenter(at.s + 60) - valleyCenter(at.s - 60)) / 120),
         lock: 0, cool: 2 + this.rng() * 3, burst: 0, gunTimer: 0,
       });
     }
   }
 
+  /** The transport the escort mission protects: slow, unarmed, on rails of its own making. */
+  spawnWard() {
+    const s = this.sectors[this.sector].start + 1000, x = valleyCenter(s), y = Math.max(480, surfaceAt(x, -s) + 420);
+    const w = new Aircraft({ pos: new Vector3(x, y, -s), speed: 190 });
+    Object.assign(w, { id: nextId++, kind: 'courier', side: 'us', name: 'HERON TWO', alive: true, hp: 200, maxHp: 200, radius: 9, gunTimer: 0, flareCool: 0, flareCount: 8 });
+    this.ward = w;
+  }
+
+  stepWard(dt) {
+    const w = this.ward; if (!w?.alive) return;
+    const s = -w.pos.z + 1500, x = valleyCenter(s); let floor = 0;
+    for (const k of [700, 1500, 2600]) floor = Math.max(floor, surfaceAt(valleyCenter(-w.pos.z + k), w.pos.z - k));
+    a.set(x, Math.max(480, floor + 380), -s).sub(w.pos).normalize();
+    steerToward(w, a, { aggression: 0.35 });
+    w.controls.throttle = w.speed < 190 ? 0.85 : 0.3; w.controls.burner = 0; w.controls.brake = w.speed > 215 ? 0.6 : 0;
+    w.step(dt); w.flareCool -= dt; this.wardCool -= dt;
+    const m = this.incomingFor(w, 1100);
+    if (m && w.flareCool <= 0 && w.flareCount > 0) { w.flareCool = 5; w.flareCount--; this.dropFlares(w); }
+    if (w.pos.y - surfaceAt(w.pos.x, w.pos.z) < 3) this.kill(w, 'terrain');
+  }
+
   spawnFighters({ count, ahead, alt, ace = false }) {
-    const p = this.player;
+    const p = this.ward?.alive ? this.ward : this.player, goal = this.sectors[this.sector]?.goal;
     a.set(p.vel.x, 0, p.vel.z);
-    if (this.mode === 'campaign') a.set(0, 0, -1); // always from the north
+    if (this.mode === 'campaign' && goal !== 'hold') a.set(0, 0, -1); // always from the north
     else if (a.lengthSq() < 1) a.set(0, 0, -1);
     a.normalize();
     for (let i = 0; i < count; i++) {
@@ -100,7 +128,7 @@ export class World {
         if (ac.gunAmmo <= 0) return;
         ac.gunAmmo--; this.shots++;
         this.assistAim(ac, a);
-      } else if (leadPoint(ac, this.player, b) !== null) {
+      } else if (leadPoint(ac, ac.pilot?.prey ?? this.player, b) !== null) {
         b.sub(ac.pos).normalize();
         if (b.dot(a) > Math.cos(0.06)) a.copy(b);
       }
@@ -136,14 +164,14 @@ export class World {
       vel: from.vel.clone().addScaledVector(dir, 35), dir: dir.clone(),
     };
     this.missiles.push(m);
-    if (target === this.player) this.launchCool = this.diff.missileGap;
+    if (target === this.player) this.launchCool = this.diff.missileGap; else if (target && target === this.ward) this.wardCool = this.diff.missileGap;
     this.emit('launch', { missile: m, from });
     return m;
   }
 
-  enemyMayLaunch() {
-    if (this.launchCool > 0) return false;
-    return this.missiles.filter((m) => m.target === this.player && !m.dead).length < this.diff.missilesInFlight;
+  enemyMayLaunch(at = this.player) {
+    if ((at === this.player ? this.launchCool : this.wardCool) > 0) return false;
+    return this.missiles.filter((m) => m.target === at && !m.dead).length < this.diff.missilesInFlight;
   }
 
   incomingFor(target, range = Infinity) {
@@ -189,13 +217,21 @@ export class World {
       amount *= this.diff.damage;
       entity.sinceHit = 0;
     }
+    if (entity === this.ward) amount *= by === 'us' ? 0.2 : this.diff.damage * 0.8;
     entity.hp -= amount;
     this.emit('hit', { entity, amount, by });
     if (entity.hp <= 0) this.kill(entity, by);
   }
 
   kill(entity, by) {
+    if (!entity.alive) return;
     entity.alive = false; entity.hp = 0;
+    if (entity === this.ward) {
+      this.status = 'dead';
+      this.emit('explosion', { pos: entity.pos.clone(), size: 2.4 });
+      this.emit('playerDown', { by: 'ward' });
+      return;
+    }
     if (entity === this.player) {
       this.status = 'dead';
       this.emit('explosion', { pos: entity.pos.clone(), size: 2 });
@@ -215,7 +251,7 @@ export class World {
     const points = by === 'us' ? Math.round(base * this.diff.score) : 0;
     this.score += points;
     this.emit('kill', { entity, points });
-    if (entity.kind === 'ace') this.emit('radio', { who: 'VARG', text: 'So. That is what is left of you.' });
+    if (entity.mark && this.marksLeft()) this.emit('radio', { who: 'LANTERN', text: `${entity.spec.label[0]}${entity.spec.label.slice(1).toLowerCase()} destroyed. ${['', 'One', 'Two', 'Three'][this.marksLeft()] ?? this.marksLeft()} left.` });
     if (entity.kind === 'radar') this.emit('radio', { who: 'LANTERN', text: 'Radar is down. Launchers in this sector are blind.' });
     if (this.player.target === entity) this.cycleTarget(true);
   }
@@ -224,7 +260,7 @@ export class World {
 
   candidates() {
     const p = this.player;
-    return [...this.enemies, ...this.ground].filter((e) => e.alive && e.pos.distanceTo(p.pos) < (e.isGround ? 5000 : 9000));
+    return [...this.enemies, ...this.ground].filter((e) => e.alive && e.pos.distanceTo(p.pos) < (e.mark ? 6500 : e.isGround ? 5000 : 9000));
   }
 
   /** Prefers what is near the nose; `nearest` picks the most pressing fighter instead. */
@@ -259,6 +295,7 @@ export class World {
   step(dt, input = {}) {
     this.time += dt; this.sectorTime += dt; this.launchCool -= dt;
     if (this.player.alive) this.stepPlayer(dt, input);
+    this.stepWard(dt);
     this.stepEnemies(dt);
     this.stepGround(dt);
     this.stepMissiles(dt);
@@ -272,8 +309,31 @@ export class World {
     if (this.status === 'flying') this.stepMission(dt);
   }
 
+  /** Start a set-piece manoeuvre, or say why not. A new one replaces one in progress. */
+  perform(id) {
+    const p = this.player;
+    if (p.trick) this.breakOff();
+    const why = Maneuver.refuse(id, p);
+    if (why) { this.emit('refused', { why }); return; }
+    p.trick = new Maneuver(id, p); this.emit('trick', { id, name: p.trick.name });
+  }
+
+  breakOff() { if (!this.player.trick) return; this.player.trick.stop(); this.player.trick = null; this.emit('trickOver'); }
+
+  /** Never fly a program into the ground: hand control back while there is still room to pull out. */
+  stepTrick(dt) {
+    const p = this.player, m = p.trick, sink = -p.vel.y;
+    if (!m.step(dt)) { p.trick = null; this.emit('trickOver'); return; }
+    if (m.flares && p.flareCount > 0) { p.flareCount--; p.flareCool = 1; this.dropFlares(p); }
+    const room = (sink > 0 ? sink * sink / (2 * 6 * G) * 0.9 : 0) + 60;
+    if (sink > 25 && p.up.y > 0.2 && p.pos.y - surfaceAt(p.pos.x + p.vel.x, p.pos.z + p.vel.z) < room) this.breakOff();
+  }
+
   stepPlayer(dt, input) {
     const p = this.player;
+    if (input.trick) this.perform(input.trick);
+    if (input.stopTrick) this.breakOff();
+    if (p.trick) this.stepTrick(dt);
     p.step(dt);
     p.sinceHit += dt; p.flareCool -= dt;
     if (p.sinceHit > PLAYER.regenDelay && p.hp < PLAYER.regenCap) p.hp = Math.min(PLAYER.regenCap, p.hp + PLAYER.regenRate * dt);
@@ -335,7 +395,7 @@ export class World {
   stepEnemies(dt) {
     const p = this.player;
     const pressing = this.pickAttackers();
-    for (const e of this.enemies) if (e.kind === 'ace' && e.alive && !pressing.includes(e)) pressing.push(e);
+    for (const e of this.enemies) if (e.alive && (e.kind === 'ace' || e.pilot.prey === this.ward) && !pressing.includes(e)) pressing.push(e);
 
     for (const e of this.enemies) {
       if (e.alive) {
@@ -344,7 +404,7 @@ export class World {
         if (e.pos.y - surfaceAt(e.pos.x, e.pos.z) < 4) { e.hp = 0; this.kill(e, 'terrain'); e.dying = 0.01; }
         const d = e.pos.distanceTo(p.pos);
         if (p.alive && d < 13) { this.damage(e, 200, 'us'); this.damage(p, 60, 'collision'); }
-        if (d > 13000 && e.kind !== 'ace') { e.gone = true; e.alive = false; }
+        if (d > 13000 && e.kind !== 'ace' && !(this.ward?.alive && e.pos.distanceTo(this.ward.pos) < 13000)) { e.gone = true; e.alive = false; }
       } else if (!e.gone) {
         // Shot down: ballistic, tumbling and burning until it hits something.
         e.dying -= dt;
@@ -373,16 +433,16 @@ export class World {
     if (scan) this.samTimer = 0.2;
     this.samTracking = false;
     for (const g of this.ground) {
-      if (!g.alive || !p.alive || (g.kind !== 'sam' && g.kind !== 'aaa')) continue;
+      if (!g.alive || !p.alive || !g.spec.role) continue;
       const range = g.pos.distanceTo(p.pos);
       g.cool -= dt;
       if (range > g.spec.range) { g.lock = 0; g.sees = false; continue; }
       if (scan) {
         const agl = p.pos.y - surfaceAt(p.pos.x, p.pos.z);
         a.copy(g.pos); a.y += 8;
-        g.sees = (g.kind === 'aaa' || (agl > g.spec.floor && this.radarUp(g.sector))) && lineOfSight(a, p.pos);
+        g.sees = (g.spec.role === 'gun' || (agl > g.spec.floor && this.radarUp(g.sector))) && lineOfSight(a, p.pos);
       }
-      if (g.kind === 'sam') {
+      if (g.spec.role === 'missile') {
         g.lock = g.sees ? g.lock + dt : Math.max(0, g.lock - dt * 2);
         if (g.lock > 0.3) this.samTracking = true;
         if (g.lock > 2.6 && g.cool <= 0 && this.enemyMayLaunch()) {
@@ -463,7 +523,7 @@ export class World {
     for (const s of this.bullets) {
       s.life -= dt;
       s.vel.y -= G * dt;
-      const pool = s.side === 'us' ? targets : p.alive ? [p] : [];
+      const pool = s.side === 'us' ? targets : [p, this.ward].filter((t) => t?.alive);
       for (const t of pool) {
         rel.subVectors(s.pos, t.pos);
         if (rel.lengthSq() > 4e4) continue; // more than 200 m away
@@ -494,33 +554,60 @@ export class World {
   stepMission(dt) {
     if (this.mode === 'demo') return; // menu backdrop
     if (this.mode === 'endless') return this.stepEndless(dt);
-    const s = this.progress;
-    const now = Math.max(this.sector, sectorAt(s));
+    const s = this.progress, lead = this.ward ? -this.ward.pos.z : s;
+    let now = this.sector;
+    const here = this.sectors[now], next = this.sectors[now + 1], met = this.goalMet();
+    if (met && this.goalAt === null) {
+      this.goalAt = this.time;
+      if (here.goal) { this.emit('goal', { sector: here }); (here.done ?? []).forEach(([who, text]) => this.emit('radio', { who, text })); }
+    }
+    if (next && met && (here.goal === 'hold' || here.goal === 'duel' ? this.time - this.goalAt > 6 : lead >= next.start)) now = here.goal ? now + 1 : Math.max(now + 1, this.reachable(sectorAt(this.mission, s)));
     if (now !== this.sector) {
+      this.goalAt = null;
       this.sector = now; this.sectorTime = 0; this.radioSent.clear();
       this.score += Math.round(500 * this.diff.score);
       this.resupply(true);
-      this.emit('sector', { index: now, sector: SECTORS[now] });
+      this.emit('sector', { index: now, sector: this.sectors[now] });
+      if (this.ward) this.ward.hp = Math.min(this.ward.maxHp, this.ward.hp + 70);
     }
-    const sector = SECTORS[this.sector];
+    const sector = this.sectors[this.sector];
     sector.radio.forEach(([t, who, text], i) => {
       if (this.sectorTime > t && !this.radioSent.has(i)) { this.radioSent.add(i); this.emit('radio', { who, text }); }
     });
     sector.fighters.forEach((wave, i) => {
       const key = `${this.sector}:${i}`;
-      if (s > wave.at && !this.spawned.has(key)) { this.spawned.add(key); this.spawnFighters(wave); }
+      if ((wave.t !== undefined ? this.sectorTime > wave.t : lead > wave.at) && !this.spawned.has(key)) { this.spawned.add(key); this.spawnFighters(wave); }
     });
 
     const lateral = Math.abs(this.player.pos.x - valleyCenter(s));
-    const strayed = lateral > 9000 || s < -4000 || (s > CORRIDOR_END + 1500 && !this.aceDown) || this.player.pos.y > 9500;
+    const strayed = lateral > 9000 || s < -4000 || (s > CORRIDOR_END + 1500 && !(met && !next)) || this.player.pos.y > 9500;
     this.outside = strayed ? this.outside + dt : 0;
     if (this.outside > 20) { this.outside = 0; this.player.hp = 0; this.kill(this.player, 'strayed'); }
 
-    if (s > CORRIDOR_END && this.aceDown) {
+    const last = !this.sectors[this.sector + 1];
+    if (last && this.goalMet() && (sector.last ? this.time - (this.goalAt ?? this.time) > sector.last : lead > this.exit)) {
       this.status = 'won';
       this.score += Math.round(2500 * this.diff.score);
       this.emit('won');
     }
+  }
+
+  /** Skipping over a sector is fine unless one on the way has a goal. */
+  reachable(target) {
+    let i = this.sector + 1;
+    while (i < target && !this.sectors[i].goal) i++;
+    return i;
+  }
+
+  marksLeft() { return this.ground.filter((g) => g.mark && g.alive && g.sector === this.sector).length; }
+
+  goalMet() {
+    const sector = this.sectors[this.sector];
+    if (sector.goal === 'destroy') return this.marksLeft() === 0;
+    if (sector.goal === 'duel') return this.aceDown;
+    if (sector.goal === 'escort') return Boolean(this.ward?.alive);
+    if (sector.goal === 'hold') return sector.fighters.every((_, i) => this.spawned.has(`${this.sector}:${i}`)) && !this.livingEnemies.length;
+    return true;
   }
 
   stepEndless(dt) {

@@ -84,7 +84,7 @@ const COSINE = [1, 2 / 3, 2 / 3, 2 / 3, 0.25, 0.25, 0.25, 0.25, 0.25]; // clampe
  * table, the direct sunlight, and the whole sky's light as spherical harmonics.
  * Returns the exposure an adapted eye would settle on.
  */
-export function solveSky(sunDir) {
+export function solveSky(sunDir, albedo = [0.13, 0.12, 0.085]) {
   const sunEl = Math.asin(sunDir.y);
   for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) lut.set(scatter((j / (N - 1)) ** 2 * Math.PI / 2 + 0.002, i / (N - 1) * Math.PI, sunEl), (j * N + i) * 4);
   for (let i = 0; i < lut.length; i++) half[i] = THREE.DataUtils.toHalfFloat(lut[i]);
@@ -110,13 +110,12 @@ export function solveSky(sunDir) {
       n.set(Math.cos(el) * Math.cos(sunAz + az), Math.sin(el), Math.cos(el) * Math.sin(sunAz + az)); add(n, c, dw);
       for (let k = 0; k < 3; k++) down[k] += c[k] * Math.sin(el) * dw / Math.PI;
     } else {
-      const albedo = [0.13, 0.12, 0.085]; // autumn ground
       n.set(Math.cos(el) * Math.cos(az), -Math.sin(el), Math.cos(el) * Math.sin(az));
       add(n, albedo.map((q, k) => q * (down[k] + direct[k] * SUN / Math.PI * sunDir.y)), dw);
     }
   }
   shared.uFill.value.setRGB(sh[0].x, sh[0].y, sh[0].z).multiplyScalar(0.282095);
-  shared.uBounce.value.setRGB(...[0.13, 0.12, 0.085].map((q, k) => q * (down[k] + direct[k] * SUN / Math.PI * sunDir.y)));
+  shared.uBounce.value.setRGB(...albedo.map((q, k) => q * (down[k] + direct[k] * SUN / Math.PI * sunDir.y)));
 
   const grey = 0.18 * (lum(down) + lum(direct) * SUN / Math.PI * (0.25 + sunDir.y * 0.75));
   return Math.min(1.75, 0.8 * (0.2 / grey) ** 0.5);

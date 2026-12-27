@@ -61,9 +61,9 @@ export class LensPass extends Pass {
     const rt = () => new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false });
     this.bright = rt(); this.streakA = rt(); this.streakB = rt(); this.beams = rt();
     const past = { value: world.past.texture };
-    this.threshold = { value: 1 };
+    this.threshold = { value: 1 }; this.gain = { value: 0.5 };
     this.pick = quad({ uPast: past, uKnee: this.threshold, uPx: { value: new THREE.Vector2() } }, `varying vec2 vUv; uniform sampler2D uPast; uniform vec2 uPx; uniform float uKnee;
-      void main(){ vec3 sum = vec3(0.0); for (int i = 0; i < 8; i++) { vec3 c = min(texture2D(uPast, vUv + vec2((float(i) - 3.5) / 8.0, 0.0) * uPx).rgb, vec3(30.0)); float l = max(c.r, max(c.g, c.b)); sum += c * smoothstep(3.0, 9.0, l * uKnee); } gl_FragColor = vec4(sum / 8.0, 1.0); }`);
+      void main(){ vec3 sum = vec3(0.0); for (int i = 0; i < 8; i++) { vec3 c = min(texture2D(uPast, vUv + vec2((float(i) - 3.5) / 8.0, 0.0) * uPx).rgb, vec3(30.0)); float l = max(c.r, max(c.g, c.b)); sum += c * smoothstep(4.0, 11.0, l * uKnee); } gl_FragColor = vec4(sum / 8.0, 1.0); }`);
     this.smear = quad({ uImage: { value: null }, uStep: { value: 0 } }, `varying vec2 vUv; uniform sampler2D uImage; uniform float uStep;
       void main(){ vec3 c = vec3(0.0); float w = 0.0; for (int i = -8; i <= 8; i++) { float k = exp(-abs(float(i)) * 0.32); c += texture2D(uImage, vUv + vec2(float(i) * uStep, 0.0)).rgb * k; w += k; } gl_FragColor = vec4(c / w, 1.0); }`);
     this.sun = { value: new THREE.Vector3() };
@@ -71,13 +71,13 @@ export class LensPass extends Pass {
       void main(){ if (uSun.z <= 0.0) { gl_FragColor = vec4(0.0); return; } vec2 step = (uSun.xy - vUv) / 40.0 * 0.92, q = vUv + step * fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(0.0671, 0.00584)))); float sum = 0.0, k = 1.0;
         for (int i = 0; i < 40; i++) { vec4 c = texture2D(uPast, q); vec2 e = (q - uSun.xy) * vec2(1.78, 1.0); sum += (c.a > 60000.0 ? 1.0 : 0.0) * min(dot(c.rgb, vec3(0.33)), 2.5) * exp(-dot(e, e) * 14.0) * k; k *= 0.965; q += step; }
         gl_FragColor = vec4(uTint * sum / 40.0 * uSun.z, 1.0); }`);
-    this.mix = quad({ uImage: { value: null }, uStreak: { value: null }, uBright: { value: this.bright.texture }, uBeams: { value: this.beams.texture }, uSun: this.sun }, `varying vec2 vUv; uniform sampler2D uImage, uStreak, uBright, uBeams; uniform vec3 uSun;
+    this.mix = quad({ uImage: { value: null }, uStreak: { value: null }, uBright: { value: this.bright.texture }, uBeams: { value: this.beams.texture }, uSun: this.sun, uGain: this.gain }, `varying vec2 vUv; uniform sampler2D uImage, uStreak, uBright, uBeams; uniform vec3 uSun; uniform float uGain;
       vec3 ghost(vec2 uv, float s){ vec2 q = (0.5 - uv) * s + 0.5; vec2 e = smoothstep(vec2(0.0), vec2(0.25), q) * smoothstep(vec2(0.0), vec2(0.25), 1.0 - q); return max(texture2D(uBright, q).rgb - 3.0, 0.0) * e.x * e.y; }
       void main(){ vec2 d = vUv - 0.5; float r2 = dot(d, d);
         vec3 c = vec3(texture2D(uImage, vUv - d * r2 * 0.006).r, texture2D(uImage, vUv).g, texture2D(uImage, vUv + d * r2 * 0.006).b);
-        vec2 row = vec2(0.0, 1.0 / float(textureSize(uStreak, 0).y)); vec3 streak = (texture2D(uStreak, vUv).rgb * 2.0 + texture2D(uStreak, vUv + row).rgb + texture2D(uStreak, vUv - row).rgb) * 0.25; c += streak / (1.0 + dot(streak, vec3(0.5))) * vec3(0.3, 0.52, 1.0) * 0.55;
-        c += ghost(vUv, 1.6) * vec3(0.02, 0.035, 0.025) + ghost(vUv, 0.7) * vec3(0.03, 0.05, 0.11) + ghost(vUv, -0.55) * vec3(0.07, 0.04, 0.03);
-        c += texture2D(uBeams, vUv).rgb * 0.22;
+        vec2 row = vec2(0.0, 1.0 / float(textureSize(uStreak, 0).y)); vec3 streak = (texture2D(uStreak, vUv).rgb * 2.0 + texture2D(uStreak, vUv + row).rgb + texture2D(uStreak, vUv - row).rgb) * 0.25; c += streak / (1.0 + dot(streak, vec3(0.5))) * vec3(0.3, 0.52, 1.0) * 0.62 * uGain;
+        c += uGain * (ghost(vUv, 1.6) * vec3(0.02, 0.035, 0.025) + ghost(vUv, 0.7) * vec3(0.03, 0.05, 0.11) + ghost(vUv, -0.55) * vec3(0.07, 0.04, 0.03));
+        c += texture2D(uBeams, vUv).rgb * 0.16 * uGain;
         gl_FragColor = vec4(c * (1.0 - r2 * 0.42), 1.0); }`);
   }
 

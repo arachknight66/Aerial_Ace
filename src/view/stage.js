@@ -6,7 +6,7 @@ import { Environment } from './environment.js';
 import { shared } from './atmosphere.js';
 import { Particles, Ribbon } from './effects.js';
 import { FX_LAYER, JetVapour, vapourNoise, weatherMap, WorldPass } from './vapour.js';
-import { buildGround } from './models.js';
+import { buildCourier, buildGround } from './models.js';
 import { buildJet, buildMissile, prepareJets } from './jets.js';
 import { MotionBlurPass, LensPass } from './lens.js';
 import { Swarm, SPARK, EMBER, SPRAY, DUST } from './swarm.js';
@@ -32,7 +32,7 @@ export class Stage {
     this.fx = new Particles(this.scene);
     prepareJets(quality);
     this.views = new Map(); this.missiles = new Map();
-    this.camQuat = new THREE.Quaternion(); this.shake = 0; this.fov = 62;
+    this.camQuat = new THREE.Quaternion(); this.shake = 0; this.glare = 0.5; this.fov = 62;
     this.ambient = new THREE.Color();
 
     const t = new THREE.BoxGeometry(0.22, 0.22, 1);
@@ -66,7 +66,7 @@ export class Stage {
       this.blur = new MotionBlurPass(this.worldPass, high ? 12 : 7); this.blur.enabled = this.motionBlur !== false;
       this.composer.addPass(this.blur);
       this.swarm ??= new Swarm(this.scene, this.renderer, this.env.ocean.shore);
-      this.bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.32, 0.55, 1.15);
+      this.bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.2, 0.5, 1.15);
       this.composer.addPass(this.bloom);
       this.lens = new LensPass(this.worldPass);
       this.composer.addPass(this.lens);
@@ -103,7 +103,8 @@ export class Stage {
     for (const x of this.missiles.values()) this.scene.remove(x);
     this.views.clear(); this.missiles.clear();
     this.fx.p.forEach((p) => { p.life = 0; });
-    this.world = world; this.worldPass?.forget(); if (this.blur) this.blur.primed = false;
+    this.env.setMap(world.hour);
+    this.world = world; this.iris = 0; this.worldPass?.forget(); if (this.blur) this.blur.primed = false;
     this.camQuat.copy(world.player.quat);
     world.on((type, e) => this.onEvent(type, e));
   }
@@ -156,7 +157,7 @@ export class Stage {
   jetView(ac) {
     let view = this.views.get(ac.id);
     if (!view) {
-      const obj = buildJet(ac.kind);
+      const obj = ac.kind === 'courier' ? buildCourier() : buildJet(ac.kind);
       const flame = obj.userData.flame;
       view = { obj, flame, ribbons: [new Ribbon(this.scene), new Ribbon(this.scene)], puff: 0 };
       this.scene.add(obj);
@@ -185,7 +186,7 @@ export class Stage {
       r.update(dt, v, strength, this.camera);
     });
     this.wash(ac, dt);
-    const max = ac.kind === 'ace' ? 230 : ac.kind === 'player' ? 100 : 55;
+    const max = ac.maxHp ?? (ac.kind === 'ace' ? 230 : ac.kind === 'player' ? 100 : 55);
     if (ac.alive && ac.hp < max * 0.5) {
       view.puff += dt * 45;
       while (view.puff > 1) { view.puff--; this.fx.add(ac.pos, w.copy(ac.vel).multiplyScalar(0.15), { life: 2.4, size: 3, grow: 5, color: [0.09, 0.09, 0.1], alpha: 0.5 }); }
@@ -194,8 +195,8 @@ export class Stage {
 
   sync(dt) {
     const world = this.world, live = new Set();
-    for (const ac of [world.player, ...world.enemies]) {
-      if (ac === world.player && !ac.alive) continue;
+    for (const ac of [world.player, ...(world.ward ? [world.ward] : []), ...world.enemies]) {
+      if (ac.side === 'us' && !ac.alive) continue;
       live.add(ac.id);
       this.syncAircraft(ac, dt);
     }
@@ -206,7 +207,8 @@ export class Stage {
       let view = this.views.get(g.id);
       if (!view) {
         const obj = buildGround(g.kind);
-        obj.position.copy(g.pos); obj.position.y -= 1.5;
+        obj.position.copy(g.pos); obj.position.y -= g.spec.lift ?? 1.5;
+        if (g.kind === 'ship' || g.kind === 'cruiser') obj.rotation.y = g.yaw;
         if (g.kind === 'hangar') obj.rotation.y = -Math.PI / 2;
         if (g.kind === 'parked') obj.rotation.y = 0.5;
         this.scene.add(obj);
@@ -215,7 +217,11 @@ export class Stage {
       }
       if (view.obj.userData.spinner && g.alive) view.obj.userData.spinner.rotation.y += dt * 1.6;
       if (!g.alive) {
-        if (!view.dead) { view.dead = true; view.obj.scale.y = 0.35; view.obj.traverse((o) => { if (o.isMesh) { o.material = o.material.clone(); o.material.color?.setScalar(0.12); } }); }
+        if (!view.dead) { view.dead = true; view.fall = 0; if (!this.falls(g)) view.obj.scale.y = 0.35; view.obj.traverse((o) => { if (o.isMesh) { o.material = o.material.clone(); o.material.color?.setScalar(0.12); } }); }
+        if (this.falls(g) && view.fall < 1) { // a mast topples, a ship rolls over and goes down
+          view.fall = Math.min(1, view.fall + dt / (g.kind === 'relay' ? 3.2 : 26)); const f = view.fall;
+          if (g.kind === 'relay') view.obj.rotation.z = 1.5 * f * f * f; else { view.obj.rotation.z = 0.5 * f; view.obj.rotation.x = 0.12 * f; view.obj.position.y = -g.spec.lift * 1.9 * f * f; }
+        }
         view.puff += dt * 9;
         while (view.puff > 1) {
           view.puff--;
@@ -264,6 +270,8 @@ export class Stage {
     this.tracers.count = k;
     this.tracers.instanceMatrix.needsUpdate = true; this.tracers.instanceColor.needsUpdate = true;
   }
+
+  falls(g) { return g.kind === 'relay' || g.kind === 'ship' || g.kind === 'cruiser'; }
 
   /** Aircraft near the camera and where each was last frame, for motion blur. */
   movers() {
@@ -322,6 +330,14 @@ export class Stage {
     cam.fov = this.fov; cam.updateProjectionMatrix();
   }
 
+  /** The iris: closes a little when the sun is in view, and takes about half a second to do it. */
+  adapt(dt) {
+    v.copy(shared.uSunDir.value).applyQuaternion(q.copy(this.camera.quaternion).invert());
+    const seen = THREE.MathUtils.smoothstep(-v.z, 0.45, 0.98), stop = 1 - 0.24 * seen;
+    this.iris = this.iris ? this.iris + (stop - this.iris) * (1 - Math.exp(-dt * 2.4)) : stop;
+    return (this.renderer.toneMappingExposure = this.env.exposure * this.iris);
+  }
+
   render(dt, look, mode, budget) {
     this.keepPace(dt);
     this.sync(dt);
@@ -330,9 +346,10 @@ export class Stage {
     this.ambient.copy(shared.uSunLight.value).multiplyScalar(0.45).add(shared.uFill.value);
     this.fx.update(dt, this.ambient);
     this.env.update(dt, this.camera, this.world.player.pos, this.world.mode === 'endless' ? 26000 : this.world.progress, budget);
+    const k = this.adapt(dt);
     if (this.composer) {
       this.swarm.update(dt);
-      const k = this.renderer.toneMappingExposure; this.bloom.threshold = 0.95 / k; this.lens.threshold.value = k; // what counts as dazzling depends on the adapted eye
+      this.bloom.threshold = 1.5 / k; this.bloom.strength = 0.1 + 0.2 * this.glare; this.lens.gain.value = this.glare; this.lens.threshold.value = k; // what counts as dazzling depends on the adapted eye
       this.blur.prepare(this.camera, this.movers(), dt);
       this.composer.render(dt);
     } else this.renderer.render(this.scene, this.camera);

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { heightAt, noise, AIRFIELD, TOWNS, TOWN_HALF } from '../sim/terrain.js';
+import { heightAt, noise, valleyCenter, AIRFIELD, MAP, TOWNS, TOWN_HALF } from '../sim/terrain.js';
 import { CELL } from '../sim/town.js';
 import { shared, SKY_FN } from './atmosphere.js';
 
@@ -95,11 +95,14 @@ function broadleaf(r, height, spread) {
   return mergeGeometries(out);
 }
 
+// A tree on a slope that faces away from the sun stands in the hill's own shade.
+const SUNNY = 'varying float vSunny; attribute vec2 iLean; uniform vec3 uSunDir; float sunny(){ return smoothstep(-0.14, 0.1, dot(normalize(vec3(iLean.x, 1.0, iLean.y)), uSunDir)); }';
 const LIGHT = /* glsl */`
+  varying float vSunny;
   vec3 leafLight(vec3 albedo, vec3 n, vec3 v, float open) {
     float nl = dot(n, uSunDir), wrap = max(0.0, nl * 0.7 + 0.3);
     float through = pow(max(dot(-v, uSunDir), 0.0), 3.0) * 0.8 + max(0.0, -nl) * 0.3; // sunlight passing through leaves
-    return albedo * (uSunLight * (wrap + through * vec3(1.0, 0.95, 0.45)) + skyLight(n)) * mix(0.42, 1.0, open);
+    return albedo * (uSunLight * vSunny * (wrap + through * vec3(1.0, 0.95, 0.45)) + skyLight(n)) * mix(0.42, 1.0, open);
   }`;
 
 export class Foliage {
@@ -114,8 +117,8 @@ export class Foliage {
     const uniforms = { ...shared, map: { value: this.map }, uNear: { value: NEAR } };
     this.nearMat = new THREE.ShaderMaterial({
       uniforms, side: THREE.DoubleSide,
-      vertexShader: `attribute float sway; attribute vec4 iPlace; attribute vec4 iTint; varying vec2 vUv; varying vec3 vN, vP, vTint; varying float vOpen; uniform float uTime;
-        void main(){ vUv = uv; vTint = iTint.rgb; float c = cos(iTint.a * 6.283), s = sin(iTint.a * 6.283); mat3 R = mat3(c,0,-s, 0,1,0, s,0,c);
+      vertexShader: `${SUNNY} attribute float sway; attribute vec4 iPlace; attribute vec4 iTint; varying vec2 vUv; varying vec3 vN, vP, vTint; varying float vOpen; uniform float uTime;
+        void main(){ vSunny = sunny(); vUv = uv; vTint = iTint.rgb; float c = cos(iTint.a * 6.283), s = sin(iTint.a * 6.283); mat3 R = mat3(c,0,-s, 0,1,0, s,0,c);
           vec3 p = R * position * iPlace.w; vN = R * normal; vOpen = clamp(length(position.xz) * 0.22 + position.y * 0.03, 0.0, 1.0);
           float gust = sin(uTime * 1.3 + iPlace.x * 0.02 + iPlace.z * 0.013), flutter = sin(uTime * 5.1 + position.x * 2.0 + iPlace.z);
           p.xz += sway * iPlace.w * (vec2(0.75, 0.4) * (0.35 + 0.65 * gust) + flutter * 0.09);
@@ -131,7 +134,7 @@ export class Foliage {
     this.near = this.kinds.map((k) => {
       const g = new THREE.InstancedBufferGeometry(); for (const a of ['position', 'normal', 'uv', 'sway']) g.setAttribute(a, k.geo.attributes[a]);
       g.setAttribute('iPlace', new THREE.InstancedBufferAttribute(new Float32Array(CAP * 4), 4).setUsage(THREE.DynamicDrawUsage)); g.setAttribute('iTint', new THREE.InstancedBufferAttribute(new Float32Array(CAP * 4), 4).setUsage(THREE.DynamicDrawUsage));
-      g.instanceCount = 0;
+      g.setAttribute('iLean', new THREE.InstancedBufferAttribute(new Float32Array(CAP * 2), 2).setUsage(THREE.DynamicDrawUsage)); g.instanceCount = 0;
       const m = new THREE.Mesh(g, this.nearMat); m.frustumCulled = false; scene.add(m); return m;
     });
     this.photograph(uniforms);
@@ -159,8 +162,8 @@ export class Foliage {
     rd.setRenderTarget(old); rd.autoClear = auto; rd.setClearColor(cc, ca);
     this.farMat = new THREE.ShaderMaterial({
       uniforms: { ...uniforms, uColor: { value: color.texture }, uNormal: { value: normal.texture }, uHalf: { value: this.half }, uMid: { value: this.kinds.map((k) => k.h * 0.5) } },
-      vertexShader: `attribute vec4 iPlace, iTint; varying vec2 vUv; varying vec3 vP, vTint, vR, vU, vF; varying float vFade; uniform float uHalf[4], uMid[4], uNear;
-        void main(){ float kind = floor(iTint.a); int k = int(kind); float s = iPlace.w, h = uHalf[k] * s; vec3 c = iPlace.xyz + vec3(0.0, uMid[k] * s, 0.0);
+      vertexShader: `${SUNNY} attribute vec4 iPlace, iTint; varying vec2 vUv; varying vec3 vP, vTint, vR, vU, vF; varying float vFade; uniform float uHalf[4], uMid[4], uNear;
+        void main(){ vSunny = sunny(); float kind = floor(iTint.a); int k = int(kind); float s = iPlace.w, h = uHalf[k] * s; vec3 c = iPlace.xyz + vec3(0.0, uMid[k] * s, 0.0);
           vec3 to = cameraPosition - c; float d = length(to); to /= d;
           float el = clamp(asin(to.y), 0.0, 1.15) * 0.75; vec2 f = normalize(to.xz + vec2(1e-4)); // lean back toward a high viewer
           vF = vec3(f.x * cos(el), sin(el), f.y * cos(el)); vR = normalize(cross(vec3(0,1,0), vF)); vU = cross(vF, vR);
@@ -181,33 +184,36 @@ export class Foliage {
 
   /** Decide where trees stand in one tile; yields so it never stalls a frame. */
   * scatter(tx, tz, size, count) {
-    const r = seeded((Math.imul(tx, 73856093) ^ Math.imul(tz, 19349663) ^ 0x5bd1e995) >>> 0), place = [], tint = [], col = new THREE.Color();
+    const L = this.look, r = seeded((Math.imul(tx, 73856093) ^ Math.imul(tz, 19349663) ^ 0x5bd1e995) >>> 0), place = [], tint = [], lean = [], clear = MAP.clear ?? [], col = new THREE.Color();
     for (let i = 0; i < count; i++) {
       if (i % 220 === 219) yield;
+      if (i > count * L.density) break;
       const x = (tx + r()) * size, z = (tz + r()) * size, a = r(), b = r(), c = r(), e = r();
       const wood = noise(x / 640 + 50, z / 640) * 0.8 + noise(x / 130, z / 130 + 9) * 0.2, thin = wood < 0.47 + b * 0.05;
       if (thin && a > 0.05 && !TOWNS.some((q) => Math.max(Math.abs(x - q.x), Math.abs(z + q.s)) < TOWN_HALF)) continue;
       if (Math.abs(x - AIRFIELD.x - 900) < AIRFIELD.halfWidth + 60 && Math.abs(-z - AIRFIELD.s) < AIRFIELD.halfLength + 60) continue;
       const town = TOWNS.find((q) => Math.max(Math.abs(x - q.x), Math.abs(z + q.s)) < TOWN_HALF + 25);
       if (town && !inPark(town, x, z)) continue;
-      const h = heightAt(x, z);
-      if (h < 5 || h > 660 + a * 120 || Math.abs(heightAt(x + 8, z) - h) > 7.5) continue;
-      const alpine = h > 380, grove = noise(x / 310 + 11, z / 310) > 0.6;
-      const kind = b < 0.14 || (thin && b < 0.55) ? 3 : !alpine && (grove ? b < 0.85 : b < 0.24) ? 2 : b > 0.72 ? 1 : 0;
+      if (clear.some((q) => Math.hypot(x - valleyCenter(q.s) - q.off, z + q.s) < q.r + 70)) continue;
+      const h = heightAt(x, z), hx = heightAt(x + 8, z) - h;
+      if (h < 5 || h > L.top * (1 + a * 0.18) || Math.abs(hx) > 7.5) continue;
+      const alpine = h > L.top * 0.58, grove = noise(x / 310 + 11, z / 310) > 0.6;
+      const kind = b < 0.14 * L.scrub || (thin && b < 0.55 * L.scrub) ? 3 : !alpine && L.broad && (grove ? b < 0.85 : b < 0.24 * L.broad) ? 2 : b > 0.72 ? 1 : 0;
       const k = (0.95 + c * 0.7) * (alpine ? 0.75 : 1);
-      if (kind < 2) col.setHSL(0.23 + e * 0.11, 0.21, 0.27 + c * 0.12); else col.setHSL(0.07 + e * (e > 0.6 ? 0.13 : 0.06), 0.5, 0.33 + c * 0.13);
-      place.push(x, h - 0.6, z, k); tint.push(col.r, col.g, col.b, kind + 0.02 + c * 0.95);
+      const [hue, vary, sat, light] = kind < 2 ? L.conifer : L.leaf;
+      col.setHSL(hue + e * vary * (kind > 1 && e > 0.6 ? 2.1 : 1), sat, light + c * 0.13);
+      place.push(x, h - 0.6, z, k); tint.push(col.r, col.g, col.b, kind + 0.02 + c * 0.95); lean.push(-hx / 8, (h - heightAt(x, z + 8)) / 8);
     }
-    return { place: new Float32Array(place), tint: new Float32Array(tint) };
+    return { place: new Float32Array(place), tint: new Float32Array(tint), lean: new Float32Array(lean) };
   }
 
-  addTile(key, { place, tint }) {
+  addTile(key, { place, tint, lean }) {
     const g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', this.quad.attributes.position); g.setIndex(this.quad.index);
-    g.setAttribute('iPlace', new THREE.InstancedBufferAttribute(place, 4)); g.setAttribute('iTint', new THREE.InstancedBufferAttribute(tint, 4)); g.instanceCount = place.length / 4;
+    g.setAttribute('iPlace', new THREE.InstancedBufferAttribute(place, 4)); g.setAttribute('iTint', new THREE.InstancedBufferAttribute(tint, 4)); g.setAttribute('iLean', new THREE.InstancedBufferAttribute(lean, 2)); g.instanceCount = place.length / 4;
     const box = new THREE.Box3(), p = V(0, 0, 0);
     for (let i = 0; i < place.length; i += 4) box.expandByPoint(p.set(place[i], place[i + 1], place[i + 2]));
     g.boundingSphere = box.isEmpty() ? new THREE.Sphere() : box.getBoundingSphere(new THREE.Sphere()); g.boundingSphere.radius += 40;
-    const mesh = new THREE.Mesh(g, this.farMat); this.scene.add(mesh); this.tiles.set(key, { mesh, place, tint, box });
+    const mesh = new THREE.Mesh(g, this.farMat); this.scene.add(mesh); this.tiles.set(key, { mesh, place, tint, lean, box });
   }
 
   dropTile(key) { const t = this.tiles.get(key); if (t) { this.scene.remove(t.mesh); t.mesh.geometry.dispose(); this.tiles.delete(key); } }
@@ -223,10 +229,10 @@ export class Foliage {
         const dx = t.place[i] - c.x, dy = t.place[i + 1] - c.y, dz = t.place[i + 2] - c.z;
         if (dx * dx + dy * dy + dz * dz > NEAR * NEAR) continue;
         const k = Math.floor(t.tint[i + 3]); if (n[k] >= CAP) continue;
-        const g = this.near[k].geometry; g.attributes.iPlace.array.set(t.place.subarray(i, i + 4), n[k] * 4); g.attributes.iTint.array.set(t.tint.subarray(i, i + 4), n[k] * 4); n[k]++;
+        const g = this.near[k].geometry; g.attributes.iPlace.array.set(t.place.subarray(i, i + 4), n[k] * 4); g.attributes.iTint.array.set(t.tint.subarray(i, i + 4), n[k] * 4); g.attributes.iLean.array.set(t.lean.subarray(i / 2, i / 2 + 2), n[k] * 2); n[k]++;
       }
     }
     this.farMat.uniforms.uNear.value = detailed && Math.max(...n) < CAP ? NEAR : 0; // never leave a gap if the budget runs out
-    this.near.forEach((m, k) => { const g = m.geometry; g.instanceCount = n[k]; m.visible = n[k] > 0; g.attributes.iPlace.needsUpdate = g.attributes.iTint.needsUpdate = true; });
+    this.near.forEach((m, k) => { const g = m.geometry; g.instanceCount = n[k]; m.visible = n[k] > 0; g.attributes.iPlace.needsUpdate = g.attributes.iLean.needsUpdate = g.attributes.iTint.needsUpdate = true; });
   }
 }

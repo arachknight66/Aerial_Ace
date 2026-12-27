@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { heightAt, landAt, CORRIDOR_END } from '../sim/terrain.js';
+import { heightAt, swellAt, CORRIDOR_END } from '../sim/terrain.js';
 import { shared, SKY_FN, SSR_FN } from './atmosphere.js';
 
 // A sea synthesised by inverse Fourier transform (Tessendorf's method). Each wave
@@ -92,13 +92,14 @@ class Fourier {
 }
 
 /** Terrain height and sea exposure, for depth colour, shoaling and shore foam. */
-function shoreMap() {
+function shoreMap(old) {
   const W = 384, H = 900, x0 = -15000, x1 = 15000, s0 = -3000, s1 = CORRIDOR_END + 3000, d = new Uint16Array(W * H * 2);
   const half = THREE.DataUtils.toHalfFloat;
   for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
     const x = x0 + (i + 0.5) / W * (x1 - x0), z = -(s0 + (j + 0.5) / H * (s1 - s0));
-    d[(j * W + i) * 2] = half(Math.min(80, heightAt(x, z))); d[(j * W + i) * 2 + 1] = half(1 - landAt(x, z));
+    d[(j * W + i) * 2] = half(Math.min(80, heightAt(x, z))); d[(j * W + i) * 2 + 1] = half(swellAt(x, z));
   }
+  if (old) { old.t.image.data.set(d); old.t.needsUpdate = true; old.box.set(x0, s0, 1 / (x1 - x0), 1 / (s1 - s0)); return old; }
   const t = new THREE.DataTexture(d, W, H, THREE.RGFormat, THREE.HalfFloatType);
   t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true;
   return { t, box: new THREE.Vector4(x0, s0, 1 / (x1 - x0), 1 / (s1 - s0)) };
@@ -147,7 +148,7 @@ export class Ocean {
 
           vec3 H = normalize(V + uSunDir); float NH = max(dot(N, H), 0.0), al = rough * rough + 0.002, q = NH * NH * (al * al - 1.0) + 1.0;
           float D = al * al / (3.1416 * q * q), Fs = 0.02 + 0.98 * pow(1.0 - max(dot(H, V), 0.0), 5.0);
-          color += uSunLight * 3.1416 * min(D * Fs / (4.0 * max(NV, 0.15)), 12.0) * smoothstep(-0.02, 0.05, uSunDir.y);
+          color += uSunLight * 3.1416 * min(D * Fs / (4.0 * max(NV, 0.15)), 2.6) * smoothstep(-0.02, 0.05, uSunDir.y);
 
           float web = vnoise(vQ * 0.32 + uTime * 0.1) * 0.55 + vnoise(vQ * 1.1 - uTime * 0.17) * 0.45;
           float fold = (1.0 - a.z) * 0.9 + (1.0 - b.z) * 0.9 + (1.0 - c.z) * 0.3;
@@ -164,6 +165,9 @@ export class Ocean {
     this.mesh.frustumCulled = false;
     scene.add(this.mesh);
   }
+
+  /** A new map has a new coastline; the texture stays the same object, because the particles read it too. */
+  reshore() { shoreMap(this.shore); }
 
   /** Rings that widen with distance: triangles stay about the same size on screen. */
   grid() {

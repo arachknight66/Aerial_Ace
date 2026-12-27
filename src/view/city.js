@@ -35,7 +35,7 @@ function facade() {
     uniforms: { uWall: { value: surfaces().concrete } },
     vertexCommon: 'attribute vec4 info; varying vec4 vInfo; varying vec2 vWall; varying vec3 vFace;',
     vertex: 'vInfo = info; vWall = uv; vFace = normal;',
-    common: `varying vec4 vInfo; varying vec2 vWall; varying vec3 vFace; uniform sampler2D uWall; float glass = 0.0; vec3 room = vec3(0.0);
+    common: `varying vec4 vInfo; varying vec2 vWall; varying vec3 vFace; uniform sampler2D uWall; uniform float uLit; float glass = 0.0; vec3 room = vec3(0.0);
       float h1(vec3 p){ p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
       /** Where does this line of sight end inside a room w x h x deep? */
       vec3 interior(vec2 at, vec3 ray, vec3 size, vec3 id, out float lamp) {
@@ -57,7 +57,7 @@ function facade() {
         glass = mix((hi.x - lo.x) * (hi.y - lo.y), in01.x * in01.y, sharp) * inside;
         diffuseColor.rgb *= 1.0 - 0.35 * (1.0 - glass) * step(f.y, 0.1);                  // floor lines
         vec3 T = normalize(cross(vec3(0.0, 1.0, 0.0), vFace)), D = normalize(vWorldP - cameraPosition), ray = vec3(dot(D, T), D.y, max(-dot(D, vFace), 1e-3)), who = vec3(id, floor(vInfo.x * 999.0));
-        float lamp, lit = step(0.72, h1(who + 3.0)), blind = step(0.72, h1(who + 11.0)) * step(1.0 - 0.75 * h1(who + 13.0), (f.y - lo.y) / (hi.y - lo.y));
+        float lamp, lit = step(1.0 - uLit, h1(who + 3.0)), blind = step(0.72, h1(who + 11.0)) * step(1.0 - 0.75 * h1(who + 13.0), (f.y - lo.y) / (hi.y - lo.y));
         vec3 seen = interior(vec2(f.x * wide, f.y * ${FLOOR}), ray, vec3(wide, ${FLOOR}, 5.5), who, lamp), glow = mix(vec3(1.0, 0.62, 0.3), vec3(0.85, 0.93, 1.0), step(0.7, h1(who + 5.0)));
         vec3 day = skyLight(vFace) * 0.9 + uSunLight * max(dot(vFace, uSunDir), 0.0) * 0.35;
         room = seen * (day * 0.5 + lit * glow * 0.75) + lamp * lit * glow * 5.0; room = mix(room, vec3(0.62, 0.58, 0.5) * (day * 0.6 + lit * glow * 0.4), blind);
@@ -91,8 +91,10 @@ function streets(town) {
   return t;
 }
 
+/** Returns the wall material, which outlives any one map. */
+let wallMaterial;
 export function buildCities(scene, paving) {
-  const walls = facade(), beacon = new THREE.MeshBasicMaterial({ color: new THREE.Color(9, 0.5, 0.25) });
+  const walls = wallMaterial ??= facade(), beacon = new THREE.MeshBasicMaterial({ color: new THREE.Color(9, 0.5, 0.25) });
   for (const town of TOWNS) {
     const parts = [], lights = [];
     for (const row of town.plan.cells) for (const cell of row) for (const q of cell.boxes) {
@@ -110,4 +112,5 @@ export function buildCities(scene, paving) {
     const lamps = new THREE.InstancedMesh(new THREE.SphereGeometry(0.5, 8, 6), beacon, lights.length), m = new THREE.Matrix4(); lights.forEach((p, i) => lamps.setMatrixAt(i, m.makeTranslation(...p))); group.add(lamps);
     scene.add(group);
   }
+  return walls;
 }

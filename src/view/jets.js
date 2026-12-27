@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Skin } from './pbr.js';
+import { Surfaces } from '../sim/surfaces.js';
 
 // Aircraft built from aerodynamic parts: airfoil-section surfaces, lofted bodies,
 // and separate hinged controls that move with the flight model.
@@ -38,7 +39,7 @@ const thickness = (c) => 5 * (0.2969 * Math.sqrt(c) - 0.126 * c - 0.3516 * c * c
  * A slice of a tapered airfoil surface. `c` and `s` select chord and span ranges,
  * so a wing box, its slat and its flap come from the same section and fit exactly.
  */
-function foil({ le0, ch0, le1, ch1, t, n, c = [0, 1], s = [0, 1], nc = 12, ns = 5 }) {
+export function foil({ le0, ch0, le1, ch1, t, n, c = [0, 1], s = [0, 1], nc = 12, ns = 5 }) {
   const a = V(le0), b = V(le1), N = V(n).normalize();
   const at = (sv, cv, side) => {
     const chord = lerp(ch0, ch1, sv), th = t * chord * (cv > 0.999 ? 0.0 : thickness(cv)) + 0.004;
@@ -75,7 +76,7 @@ function densify(st, per) {
 }
 
 /** Body through stations [z, halfWidth, top, bottom, y, eTop, eBottom, rake]; superellipse sections. */
-function body(stations, { sides = 40, x = 0, per = 5, inward = false } = {}) {
+export function body(stations, { sides = 40, x = 0, per = 5, inward = false } = {}) {
   const st = densify(stations.map((s) => [s[0], s[1], s[2], s[3] ?? s[2], s[4] ?? 0, s[5] ?? 2, s[6] ?? s[5] ?? 2, s[7] ?? 0]), per);
   const pos = [], idx = [];
   for (const [z, w, ht, hb, y, et, eb, rake] of st) for (let i = 0; i < sides; i++) {
@@ -95,7 +96,7 @@ function body(stations, { sides = 40, x = 0, per = 5, inward = false } = {}) {
 
 const clean = (g) => { const f = g.index ? g.toNonIndexed() : g; for (const k of Object.keys(f.attributes)) if (!['position', 'normal'].includes(k)) f.deleteAttribute(k); return f; };
 
-function mirrored(geos) {
+export function mirrored(geos) {
   return geos.map((g) => {
     const m = clean(g.clone()), p = m.attributes.position, n = m.attributes.normal;
     for (let i = 0; i < p.count; i++) { p.setX(i, -p.getX(i)); n.setX(i, -n.getX(i)); }
@@ -150,7 +151,7 @@ function petals(x, y, z0, z1, r0, r1, count, inner) {
 let mats;
 function materials() {
   return mats ??= {
-    titanium: new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.95, roughness: 0.38 }),
+    titanium: new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.95, roughness: 0.54 }),
     dark: new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.2, roughness: 0.75 }),
     cloth: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }),
     // Gold-tinted polycarbonate: a thin conductive film gives canopies their amber sheen.
@@ -158,7 +159,7 @@ function materials() {
   };
 }
 
-const flameMaterial = () => new THREE.ShaderMaterial({
+export const flameMaterial = () => new THREE.ShaderMaterial({
   transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
   uniforms: { power: { value: 0 }, time: { value: 0 } },
   vertexShader: `varying float vT; varying vec3 vN; varying vec3 vV; uniform float power; uniform float time;
@@ -254,10 +255,13 @@ function paintHeron(width) {
   const amber = { color: '#d8902c', rough: 0.36 };
   for (const f of [(p) => p, flip]) { k.fill(TB, f(planform(HERON.wing, [0.93, 1])), amber); k.fill(TB, f(planform(HERON.tail, [0.9, 1])), amber); }
   k.fill(LR, planform(HERON.fin, [0.84, 1], [0, 1], 1), amber); k.fill(LR, planform(HERON.fin, [0.78, 0.81], [0, 1], 1), { color: '#1c2024' });
+  // Moving panels are a shade darker, with a bright trailing edge, so their motion reads from the chase camera.
+  k.fill(LR, planform(HERON.fin, [0.105, 0.875], [0.7, 1], 1), { color: '#46525d', rough: 0.5 }); k.fill(LR, planform(HERON.fin, [0.105, 0.875], [0.955, 1], 1), amber);
+  for (const f of [(p) => p, flip]) for (const w of [HERON.wing]) { k.fill(TB, f(planform(w, [0.075, 0.94], [0.765, 1])), { color: '#5a6670', rough: 0.5 }); k.fill(TB, f(planform(w, [0.51, 0.94], [0.95, 1])), amber); }
   for (const s of [1, -1]) k.fill(['top'], [[-3.0, 0.7 * s], [1.6, 1.42 * s], [1.6, 1.54 * s], [-3.0, 0.78 * s]], amber);
 
   // Heat-stained bare metal around the engines, soot at the gun port.
-  for (const [reg, a, b] of [[TB, -2.05, 2.05], [LR, -1.5, 0.7]]) k.fill(reg, [[6.5, a], [9.5, a], [9.5, b], [6.5, b]], { metal: '#d8d8d8', rough: 0.36, color: '#77706a', alpha: 0.9 });
+  for (const [reg, a, b] of [[TB, -2.05, 2.05], [LR, -1.5, 0.7]]) k.fill(reg, [[6.5, a], [9.5, a], [9.5, b], [6.5, b]], { metal: '#c0c0c0', rough: 0.62, color: '#77706a', alpha: 0.9 });
   for (const z of [6.5, 6.85, 7.2]) { k.seam(TB, [[z, -2.05], [z, 2.05]], { w: 0.03, dirt: 0.7 }); k.seam(LR, [[z, -1.5], [z, 0.7]], { w: 0.03, dirt: 0.7 }); }
   k.blob(all, 7.3, 0, 0.9, 0.75, '#4a3a4e', 0.4);
   k.fill(['left'], [[-3.55, 0.5], [-3.1, 0.5], [-3.1, 0.62], [-3.55, 0.62]], { color: '#0b0c0d', height: 0.1 });
@@ -286,6 +290,8 @@ function emblem(k, region, z, a, r) { // chevron in a ring: an invented insignia
   });
 }
 
+const turn = (m, degrees) => m.quaternion.setFromAxisAngle(m.userData.axis, degrees * Math.PI / 180);
+
 /** Wraps geometry so it rotates about the hinge line a->b (positive drops the trailing edge). */
 function hinged(geos, a, b, skin, material, axisSign = 1) {
   const g = skinned(geos, skin).translate(-a.x, -a.y, -a.z), m = new THREE.Mesh(g, material);
@@ -293,12 +299,31 @@ function hinged(geos, a, b, skin, material, axisSign = 1) {
   m.userData.axis = b.clone().sub(a).normalize().multiplyScalar(axisSign);
   return m;
 }
+/** A hydraulic ram between the airframe and a horn on a moving surface. It really telescopes. */
+class Ram {
+  constructor(root, surface, anchor, horn, size = 1) {
+    this.surface = surface; this.anchor = anchor; this.horn = horn.clone().sub(surface.position); this.tip = new THREE.Vector3();
+    const M = materials(), rod = (r, len, color, metal) => { const g = new THREE.CylinderGeometry(r, r, len, 10); g.rotateX(Math.PI / 2); g.translate(0, 0, len / 2); return new THREE.Mesh(tinted(g, color), metal ? M.titanium : M.dark); };
+    this.reach = anchor.distanceTo(horn);
+    this.body = rod(0.034 * size, this.reach * 0.62, 0x353a3e, false); this.piston = rod(0.017 * size, 1, 0xd9dcde, true);
+    const eye = new THREE.SphereGeometry(0.036 * size, 10, 8); this.eye = new THREE.Mesh(tinted(eye, 0x8a8d8f), M.titanium);
+    this.group = new THREE.Group(); this.group.position.copy(anchor); this.group.add(this.body, this.piston); root.add(this.group, this.eye);
+    this.update();
+  }
+
+  update() {
+    this.tip.copy(this.horn).applyQuaternion(this.surface.quaternion).add(this.surface.position); this.eye.position.copy(this.tip);
+    const d = this.tip.sub(this.anchor), len = d.length(); this.group.quaternion.setFromUnitVectors(FORE, d.divideScalar(len)); this.piston.scale.z = len;
+  }
+}
+const FORE = new THREE.Vector3(0, 0, 1);
+
 const hingeAt = (w, s, c) => new THREE.Vector3(lerp(w.le0[0], w.le1[0], s), lerp(w.le0[1], w.le1[1], s), lerp(w.le0[2], w.le1[2], s) + c * lerp(w.ch0, w.ch1, s));
 
 function buildHeron(quality) {
   const skin = paintHeron(quality === 'high' ? 4096 : 2048), maps = skin.finish();
   const paint = new THREE.MeshStandardMaterial({ ...maps, roughness: 1, metalness: 1, aoMapIntensity: 0.9 });
-  const M = materials(), root = new THREE.Group(), fixed = [], dark = [], metal = [], cloth = [];
+  const M = materials(), root = new THREE.Group(), fixed = [], fixed2 = [], dark = [], metal = [], cloth = [];
   const W = HERON.wing, X = HERON.engineX, neg = (v) => v.clone().setX(-v.x);
 
   // Forebody chine blends into the centre section between the engines.
@@ -323,7 +348,7 @@ function buildHeron(quality) {
   // Main wing box; slats and flaps are cut out of the same airfoil below.
   const box = [...foil({ ...W, c: [0.115, 0.76], ns: 10, nc: 16 }), ...foil({ ...W, s: [0.945, 1], c: [0, 1], ns: 2, nc: 14 }), ...foil({ ...W, s: [0, 0.07], ns: 1, nc: 14 })];
   fixed.push(...box, ...mirrored(box));
-  const finBox = [...foil({ ...HERON.fin, c: [0, 0.68], ns: 8 }), ...foil({ ...HERON.fin, s: [0.88, 1], ns: 2 }), ...foil({ ...HERON.fin, s: [0, 0.1], ns: 1 })];
+  const finBox = [...foil({ ...HERON.fin, c: [0, 0.685], ns: 8 }), ...foil({ ...HERON.fin, s: [0.88, 1], ns: 2 }), ...foil({ ...HERON.fin, s: [0, 0.1], ns: 1 })];
   fixed.push(...finBox, ...mirrored(finBox));
   // Wingtip rails and underwing pylons.
   const rail = body([[1.7, 0.02, 0.03], [2.0, 0.06, 0.08], [4.6, 0.06, 0.08], [4.9, 0.02, 0.03]], { x: 6.42, sides: 12, per: 2 }).translate(0, -0.1, 0);
@@ -344,10 +369,51 @@ function buildHeron(quality) {
   surface('flap', W, [0.075, 0.5], [0.765, 1], 0.765);
   surface('aileron', W, [0.51, 0.94], [0.765, 1], 0.765);
   surface('stab', HERON.tail, [0, 1], [0, 1], 0.45);
-  surface('rudder', HERON.fin, [0.105, 0.875], [0.685, 1], 0.685, true);
+  // Rudder in three pieces so a servo tab can move inside its trailing edge.
+  const F = HERON.fin, RUD = [0.105, 0.875], TAB = [0.2, 0.52], TC = 0.905;
+  { const geos = [[RUD, [0.7, TC]], [[RUD[0], TAB[0]], [TC, 1]], [[TAB[1], RUD[1]], [TC, 1]]].flatMap(([s, c]) => foil({ ...F, s, c, ns: 4, nc: 6 }));
+    const a = hingeAt(F, RUD[0], 0.7), b = hingeAt(F, RUD[1], 0.7), tab = foil({ ...F, s: [TAB[0] + 0.006, TAB[1] - 0.006], c: [TC + 0.006, 1], ns: 2, nc: 3 }), ta = hingeAt(F, TAB[0], TC), tb = hingeAt(F, TAB[1], TC);
+    for (const [k, f, m] of [['R', (v) => v, (g) => g], ['L', neg, mirrored]]) {
+      const A = f(a), rud = moving[`rudder${k}`] = hinged(m(geos), A, f(b), skin, paint), t = moving[`tab${k}`] = hinged(m(tab), f(ta), f(tb), skin, paint);
+      t.position.sub(A); rud.add(t); root.add(rud);
+    } }
   for (const k of ['stabR', 'stabL']) moving[k].userData.axis.set(1, 0, 0);
   const brakeGeo = body([[0.4, 0.3, 0.03, 0.02, 1.075, 6], [2.5, 0.24, 0.03, 0.02, 0.9, 6]], { sides: 20, per: 2 });
   moving.brake = hinged([brakeGeo], new THREE.Vector3(0, 1.05, 0.4), new THREE.Vector3(1, 1.05, 0.4), skin, paint); root.add(moving.brake);
+
+  // --- what makes them move: rams, horns, hinge brackets, dark gaps and static wicks
+  const rams = [], N = V(F.n).normalize(), skinAt = (w, s, c, n, out) => hingeAt(w, s, c).addScaledVector(n, out + w.t * lerp(w.ch0, w.ch1, s) * thickness(c));
+  const both = (fn) => { fn((v) => v, 'R'); fn(neg, 'L'); };
+  both((f, k) => {
+    const into = N.clone().negate(), rud = moving[`rudder${k}`];
+    for (const s of [0.3, 0.66]) { // rudder rams on the inboard face, where the chase view can see them
+      const horn = f(skinAt(F, s, 0.77, into, 0.13)), foot = f(skinAt(F, s, 0.775, into, 0)), base = f(skinAt(F, s, 0.5, into, 0.06));
+      rams.push(new Ram(root, rud, base, horn, 1.15));
+      const arm = new THREE.CylinderGeometry(0.022, 0.05, horn.distanceTo(foot) + 0.04, 8); arm.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), horn.clone().sub(foot).normalize()));
+      const m = new THREE.Mesh(tinted(arm, 0x5b6167), M.titanium); m.position.copy(horn).add(foot).multiplyScalar(0.5).sub(rud.position); rud.add(m);
+      const boot = body([[-0.34, 0.02, 0.02], [-0.2, 0.07, 0.06], [0.1, 0.085, 0.07], [0.3, 0.06, 0.05]], { sides: 12, per: 3 }).translate(...base.toArray()); fixed2.push(boot);
+    }
+    for (const s of [0.16, 0.48, 0.82]) for (const side of [1, -1]) { // hinge knuckles
+      const g = new THREE.CapsuleGeometry(0.026, 0.13, 4, 8), at = f(skinAt(F, s, 0.7, N, side > 0 ? 0.006 : -0.006 - 2 * F.t * lerp(F.ch0, F.ch1, s) * thickness(0.7)));
+      g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), f(hingeAt(F, 1, 0.7).sub(hingeAt(F, 0, 0.7)).normalize()))); g.translate(...at.toArray()); metal.push(tinted(g, 0x5b6167));
+    }
+    for (const [w, s0, s1, c] of [[F, 0.105, 0.875, 0.688], [W, 0.075, 0.94, 0.762]]) { // shadowed cove ahead of each hinge
+      const g = foil({ ...w, t: w.t * 0.72, s: [s0, s1], c: [c - 0.02, c + 0.012], ns: 2, nc: 1 }); dark.push(...(k === 'R' ? g : mirrored(g)).map((x) => tinted(x, 0x0b0c0d)));
+    }
+    const down = new THREE.Vector3(0, -1, 0); // flap and aileron rams under the wing, in fairings
+    for (const [name, s] of [['flap', 0.22], ['flap', 0.42], ['aileron', 0.6], ['aileron', 0.84]]) {
+      const base = f(skinAt(W, s, 0.6, down, 0.07)); rams.push(new Ram(root, moving[name + k], base, f(skinAt(W, s, 0.84, down, 0.1)), 1));
+      fixed2.push(body([[-0.75, 0.01, 0.01], [-0.4, 0.07, 0.08], [0.05, 0.095, 0.1], [0.45, 0.06, 0.06], [0.6, 0.04, 0.03]], { sides: 12, per: 3 }).translate(...base.toArray()));
+    }
+    rams.push(new Ram(root, moving.brake, f(new THREE.Vector3(0.14, 0.72, 1.0)), f(new THREE.Vector3(0.14, 1.0, 1.7)), 1.3));
+    const spindle = new THREE.CylinderGeometry(0.11, 0.13, 0.12, 16); spindle.rotateZ(Math.PI / 2); spindle.translate(...f(hingeAt(HERON.tail, 0, 0.45)).toArray()); metal.push(tinted(spindle, 0x4b5056));
+    // Static wicks bleed charge off the trailing edges and trail wherever the surface goes.
+    const wick = (parent, at) => { const g = new THREE.CylinderGeometry(0.004, 0.009, 0.24, 5); g.rotateX(Math.PI / 2); g.translate(0, 0, 0.12); const m = new THREE.Mesh(tinted(g, 0x15181c), M.dark); m.position.copy(at).sub(parent.position); parent.add(m); };
+    for (const s of [0.6, 0.72, 0.84]) wick(rud, f(hingeAt(F, s, 0.998)));
+    for (const s of [0.6, 0.75, 0.9]) wick(moving[`aileron${k}`], f(hingeAt(W, s, 0.998)));
+    for (const s of [0.55, 0.8]) wick(moving[`stab${k}`], f(hingeAt(HERON.tail, s, 0.998)));
+  });
+  root.add(new THREE.Mesh(skinned(fixed2, skin), paint));
 
   // --- engines: petals morph between dry thrust and full burner
   const heat = (p, c) => { const t = (p.z - 7.3) / 1.35; return c.setRGB(0.30, 0.27, 0.25).lerp(new THREE.Color(0.42, 0.30, 0.17), Math.max(0, 1 - Math.abs(t - 0.45) * 4)).lerp(new THREE.Color(0.17, 0.2, 0.34), Math.max(0, 1 - Math.abs(t - 0.78) * 5)); };
@@ -408,22 +474,15 @@ function buildHeron(quality) {
   const flame = flameMaterial();
   addFlames(root, flame, [[X, -0.03, 8.1], [-X, -0.03, 8.1]], 1);
 
-  const st = { roll: 0, pitch: 0, yaw: 0, slat: 0, flap: 0, brake: 0, open: 0, heat: 0, t: 0 };
-  const turn = (m, a) => m.quaternion.setFromAxisAngle(m.userData.axis, a);
+  const st = { open: 0, heat: 0, t: 0 }, controls = new Surfaces();
+  root.userData.moving = moving;
   root.userData.animate = (ac, dt) => {
-    const e = 1 - Math.exp(-dt * 11), slow = 1 - Math.exp(-dt * 3), c = ac.controls, D = Math.PI / 180;
+    const slow = 1 - Math.exp(-dt * 3), at = controls.step(ac, dt);
     st.t += dt;
-    st.roll += (c.roll - st.roll) * e; st.pitch += (c.pitch - st.pitch) * e; st.yaw += (c.yaw - st.yaw) * e;
-    st.slat += (Math.min(1, Math.max(0, ac.alpha / 0.24)) - st.slat) * slow * 2;
-    st.flap += ((ac.speed < 150 ? 1 : Math.max(0, st.slat - 0.35)) - st.flap) * slow;
-    st.brake += (c.brake - st.brake) * slow; st.open += (Math.min(1, Math.max(0, (ac.spool - 0.85) / 0.6)) - st.open) * slow;
+    st.open += (Math.min(1, Math.max(0, (ac.spool - 0.85) / 0.6)) - st.open) * slow;
     st.heat += (Math.max(0, ac.spool - 0.78) - st.heat) * slow;
-    turn(moving.slatR, -24 * D * st.slat); turn(moving.slatL, -24 * D * st.slat);
-    turn(moving.flapR, (16 * st.flap - 9 * st.roll) * D); turn(moving.flapL, (16 * st.flap + 9 * st.roll) * D);
-    turn(moving.aileronR, -22 * D * st.roll); turn(moving.aileronL, 22 * D * st.roll);
-    turn(moving.stabR, (-15 * st.pitch - 8 * st.roll) * D); turn(moving.stabL, (-15 * st.pitch + 8 * st.roll) * D);
-    turn(moving.rudderR, (22 * st.yaw - 14 * st.brake) * D); turn(moving.rudderL, (22 * st.yaw + 14 * st.brake) * D);
-    turn(moving.brake, -48 * D * st.brake);
+    for (const k in moving) turn(moving[k], k.startsWith('slat') || k === 'brake' ? -at[k] : at[k]);
+    for (const r of rams) r.update();
     for (const n of nozzles) { n.morphTargetInfluences[0] = st.open; if (n.userData.inner) n.material.emissiveIntensity = st.heat * 2.2; }
     glow.color.setRGB(0.05 + st.heat * 3.2, 0.012 + st.heat * 1.0, st.heat * 0.3);
     strobe.visible = st.t % 1.1 < 0.06;
@@ -480,20 +539,35 @@ function shrikeTemplate(kind, quality) {
   fixed.push(body([[-9, 0.02, 0.02, 0.02, -0.12], [-8.2, 0.2, 0.19, 0.18, -0.08], [-7, 0.42, 0.42, 0.4, -0.02], [-5.4, 0.64, 0.62, 0.58, 0.04], [-3, 0.86, 0.94, 0.86, 0.05, 2.2, 2.6], [0, 1.02, 1.0, 0.92, 0, 2.3, 2.8], [3.5, 1.0, 0.94, 0.88, 0, 2.2], [6.0, 0.82, 0.82, 0.8], [6.9, 0.7, 0.7, 0.7]], { sides: 32 }));
   const nac = body([[-3.4, 0.34, 0.5, 0.5, -0.12, 3], [-3.2, 0.38, 0.55, 0.55, -0.12, 3], [-1, 0.44, 0.58, 0.58, -0.12, 3], [2.8, 0.14, 0.22, 0.22, -0.05]], { x: 0.98, sides: 20 });
   const duct = tinted(body([[-3.4, 0.34, 0.5, 0.5, -0.12, 3], [-2.4, 0.28, 0.42, 0.42, -0.12, 3], [-1.6, 0.03, 0.03, 0.03, -0.12]], { x: 0.98, sides: 20, inward: true }), 0x0c0d0f);
-  const w = foil({ ...SHRIKE.wing, ns: 8, nc: 14 }), cn = foil({ ...SHRIKE.canard, ns: 3, nc: 8 });
-  fixed.push(nac, ...w, ...cn, ...mirrored([nac, ...w, ...cn]), ...foil({ ...SHRIKE.fin, ns: 6 }));
+  const S = SHRIKE.wing, C = 0.86, w = [...foil({ ...S, c: [0, C - 0.006], ns: 8, nc: 14 }), ...foil({ ...S, s: [0, 0.12], ns: 1, nc: 14 }), ...foil({ ...S, s: [0.93, 1], ns: 1, nc: 14 })];
+  const parts = [], part = (name, geos, a, b) => {
+    const add = (k, g, p, q, sign) => parts.push({ name: name + k, geo: skinned(g, skin).translate(-p.x, -p.y, -p.z), at: p, axis: q.clone().sub(p).normalize().multiplyScalar(sign) }), neg = (v) => v.clone().setX(-v.x);
+    if (name === 'rudder') return add('R', geos, a, b, 1);
+    add('R', geos, a, b, 1); add('L', mirrored(geos), neg(a), neg(b), -1);
+  };
+  for (const [name, s] of [['flap', [0.13, 0.5]], ['aileron', [0.51, 0.92]]]) part(name, foil({ ...S, s, c: [C, 1], ns: 3, nc: 4 }), hingeAt(S, s[0], C), hingeAt(S, s[1], C));
+  part('canard', foil({ ...SHRIKE.canard, ns: 3, nc: 8 }), hingeAt(SHRIKE.canard, 0, 0.45), hingeAt(SHRIKE.canard, 0, 0.45).setX(9));
+  part('rudder', foil({ ...SHRIKE.fin, s: [0.08, 0.86], c: [0.72, 1], ns: 4, nc: 5 }), hingeAt(SHRIKE.fin, 0.08, 0.72), hingeAt(SHRIKE.fin, 0.86, 0.72));
+  const fin = [...foil({ ...SHRIKE.fin, c: [0, 0.712], ns: 6 }), ...foil({ ...SHRIKE.fin, s: [0, 0.075], ns: 1 }), ...foil({ ...SHRIKE.fin, s: [0.865, 1], ns: 2 })];
+  fixed.push(nac, ...w, ...mirrored([nac, ...w]), ...fin);
   dark.push(duct, ...mirrored([duct]).map((g) => tinted(g, 0x0c0d0f)));
   metal.push(tinted(petals(0, 0, 6.85, 8.1, 0.7, 0.56, 18, false), 0x4d443d), tinted(petals(0, 0, 6.85, 8.1, 0.7, 0.56, 18, true), 0x1a1512));
   const canopy = body([[-6, 0.03, 0.02, 0.05, 0.45], [-5.3, 0.3, 0.3, 0.2, 0.55], [-4.3, 0.42, 0.6, 0.2, 0.68], [-3.2, 0.36, 0.42, 0.2, 0.82], [-1.7, 0.12, 0.12, 0.1, 0.9]], { sides: 28 });
   const helmet = new THREE.SphereGeometry(0.16, 12, 8); helmet.translate(0, 1.02, -4.2);
   const tub = body([[-5.4, 0.1, 0.02, 0.1, 0.6], [-4.4, 0.36, 0.08, 0.2, 0.68], [-3.2, 0.3, 0.05, 0.2, 0.84]], { sides: 14 });
   dark.push(tinted(helmet, kind === 'ace' ? 0xd3a92f : 0x9a9a90), tinted(tub, 0x0d0f11));
-  return { hull: skinned(fixed, skin), paint, dark: mergeGeometries(dark), metal: mergeGeometries(metal), canopy, M };
+  return { parts, hull: skinned(fixed, skin), paint, dark: mergeGeometries(dark), metal: mergeGeometries(metal), canopy, M };
 }
 
 function instanceShrike(t) {
   const root = new THREE.Group(), flame = flameMaterial(), canopy = new THREE.Mesh(t.canopy, t.M.canopy); canopy.renderOrder = 3;
   root.add(new THREE.Mesh(t.hull, t.paint), new THREE.Mesh(t.dark, t.M.dark), new THREE.Mesh(t.metal, t.M.titanium), canopy);
+  // Delta wing: the whole trailing edge pitches and rolls the jet, helped by the canards.
+  const moving = t.parts.map(({ name, geo, at, axis }) => { const m = new THREE.Mesh(geo, t.paint); m.position.copy(at); m.userData = { axis, name }; root.add(m); return m; }), controls = new Surfaces();
+  root.userData.animate = (ac, dt) => {
+    const a = controls.step(ac, dt), lift = { R: a.stabR, L: a.stabL };
+    for (const m of moving) { const k = m.userData.name, side = k.at(-1); turn(m, k.startsWith('flap') ? lift[side] * 0.9 : k.startsWith('aileron') ? a[k] * 0.6 + lift[side] * 0.6 : k.startsWith('canard') ? -a[k] : a[k]); }
+  };
   addFlames(root, flame, [[0, 0, 7.7]], 1.3);
   root.userData.flame = flame; root.userData.wingtip = [5.25, -0.32, 5.4];
   return root;

@@ -1,6 +1,8 @@
 import { Quaternion, Vector3 } from 'three';
 import { World } from './sim/world.js';
-import { SECTORS } from './sim/mission.js';
+import { MISSIONS, mapName } from './sim/mission.js';
+import { MANEUVERS } from './sim/maneuver.js';
+import { MAPS } from './sim/maps.js';
 import { DIFFICULTY } from './sim/config.js';
 import { heightAt, surfaceAt, valleyCenter, CORRIDOR_END } from './sim/terrain.js';
 import { steerToward } from './sim/autopilot.js';
@@ -13,7 +15,12 @@ import { Hud } from './ui/hud.js';
 
 const KEY = 'aerial-ace';
 const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY)) ?? {}; } catch { return {}; } })();
-const settings = { difficulty: 'pilot', scheme: 'simple', mouse: true, invert: false, sensitivity: 1, volume: 0.7, quality: 'high', blur: true, reached: 0, best: 0, bestWave: 0, ...saved };
+const settings = { difficulty: 'pilot', scheme: 'simple', mouse: true, invert: false, sensitivity: 1, volume: 0.7, quality: 'high', blur: true, flare: 'soft', open: 0, resume: null, sky: 'coast', best: 0, bestWave: 0, ...saved };
+if (settings.reached && !settings.resume) settings.resume = { mission: 0, sector: settings.reached }; // saves from before the campaign
+delete settings.reached;
+if (!MISSIONS[settings.open]) settings.open = 0;
+if (!MISSIONS[settings.resume?.mission]?.sectors[settings.resume.sector]) settings.resume = null;
+if (!MAPS[settings.sky]) settings.sky = 'coast';
 if (!DIFFICULTY[settings.difficulty]) settings.difficulty = 'pilot';
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch { /* private window: play on */ } };
 
@@ -33,23 +40,24 @@ function el(tag, props = {}, ...kids) {
 const act = (label, onclick, main) => el('button', { class: main ? 'act main' : 'act', onclick }, label);
 function show(...nodes) { ui.replaceChildren(...nodes); ui.querySelector('.main')?.focus({ preventScroll: true }); }
 
-/** The route as an altitude section: the real ridgeline either side of the valley. */
-function routeStrip(current, done = -1) {
+/** The route as an altitude section: the real ridgeline either side of the valley. Needs the mission's map to be the one loaded. */
+function routeStrip(mission, current = -1, done = -1) {
+  const from = mission.sectors[0].start, to = mission.sectors.at(-1).last ? CORRIDOR_END : mission.exit ?? CORRIDOR_END, span = to - from;
   const W = 1100, H = 130, n = 220, pts = [];
   for (let i = 0; i <= n; i++) {
-    const s = (i / n) * CORRIDOR_END;
+    const s = from + (i / n) * span;
     let top = 0;
     for (const off of [-2600, -1700, 1700, 2600]) top = Math.max(top, heightAt(valleyCenter(s) + off, -s));
-    pts.push([(i / n) * W, H - 26 - (top / 1700) * 92]);
+    pts.push([(i / n) * W, H - 26 - (Math.min(1900, top) / 1900) * 98]);
   }
   const path = (upTo) => { const p = pts.filter(([x]) => x <= upTo + 0.1); return `M0 ${H - 26}L${p.map((q) => q.map((v) => v.toFixed(1)).join(' ')).join('L')}L${p[p.length - 1][0]} ${H - 26}Z`; };
   const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Terrain along the 56 kilometre route');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', `Terrain along the ${Math.round(span / 1000)} kilometre route`);
   const add = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text) e.textContent = text; svg.append(e); };
-  if (done > 0) add('path', { d: path((done / CORRIDOR_END) * W), class: 'done' });
+  if (done > from) add('path', { d: path(((Math.min(to, done) - from) / span) * W), class: 'done' });
   add('path', { d: path(W), class: 'land' });
-  SECTORS.forEach((s, i) => {
-    const x = (s.start / CORRIDOR_END) * W;
+  mission.sectors.forEach((s, i) => {
+    const x = ((s.start - from) / span) * W;
     add('line', { x1: x, x2: x, y1: H - 26, y2: H - 18, stroke: '#ffc46b', 'stroke-width': 2 });
     add('text', { x: x + 1, y: H - 3, class: i === current ? 'now' : '' }, s.name);
   });
@@ -64,12 +72,13 @@ try { stage = new Stage(canvas, settings.quality); } catch (err) {
   show(el('div', { class: 'screen full' }, el('div', {}, el('h2', {}, 'This browser cannot draw 3D'), el('p', { class: 'lede' }, 'Aerial Ace needs WebGL 2. Turn on hardware acceleration in your browser settings, or open this file in a current Firefox, Chrome or Edge.'))));
   throw err;
 }
-stage.motionBlur = settings.blur;
+const GLARE = { off: 0, soft: 0.5, full: 1 };
+stage.motionBlur = settings.blur; stage.glare = GLARE[settings.flare] ?? 0.5;
 const hud = new Hud(document.getElementById('hud'));
 const input = new Input(canvas, settings);
 const sound = new Sound(settings);
 const alerts = { missile: false, missileRange: 0, pullUp: false, tracking: false };
-let lastBlow = null, checkpoint = { sector: 0, score: 0, kills: 0 };
+let lastBlow = null, checkpoint = { mission: 0, sector: 0, score: 0, kills: 0 };
 let world, state = 'loading', view = 'chase', endTimer = 0;
 const menuLook = new Quaternion();
 
@@ -82,31 +91,34 @@ function begin(options, asDemo = false) {
     if (state !== 'playing') return;
     sound.event(type, e, world); hud.event(type, e, world);
     if (type === 'playerDown') lastBlow = e.by;
-    if (type === 'sector') { settings.reached = Math.max(settings.reached, e.index); save(); checkpoint = { sector: e.index, score: world.score, kills: world.kills }; }
+    if (type === 'sector') { settings.resume = { mission: world.missionIndex, sector: e.index }; save(); checkpoint = { mission: world.missionIndex, sector: e.index, score: world.score, kills: world.kills }; }
   });
   world.player.invulnerable = asDemo;
 }
 
-async function loading(title) {
+/** Puts up the loading screen, lets it paint, then builds the world behind it: shaping a new map takes a second or two. */
+async function load(title, sub, options, asDemo) {
   state = 'loading'; input.active = false;
   const bar = el('i');
-  show(el('div', { class: 'screen full' }, el('div', {}, el('h2', {}, title), el('div', { class: 'bar' }, bar)), el('span')));
+  show(el('div', { class: 'screen full' }, el('div', {}, el('h2', {}, title), sub && el('p', { class: 'lede' }, sub), el('div', { class: 'bar' }, bar)), el('span')));
+  await new Promise((done) => setTimeout(done, 40));
+  if (options) begin(options, asDemo);
   await stage.env.preload(world.player.pos, (f) => { bar.style.width = `${f * 100}%`; });
 }
 
 async function play(options) {
   sound.start(); sound.quiet(true);
   if (settings.mouse) input.lock(); // must happen inside the click
-  checkpoint = { sector: options.sector ?? 0, score: options.score ?? 0, kills: options.kills ?? 0 };
-  begin({ difficulty: settings.difficulty, ...options });
+  const endless = options.mode === 'endless', mission = MISSIONS[options.mission ?? 0], sector = options.sector ?? 0;
+  checkpoint = { mission: options.mission ?? 0, sector, score: options.score ?? 0, kills: options.kills ?? 0 };
+  if (!endless) { settings.resume = { mission: checkpoint.mission, sector }; save(); }
   if (stage.struggling >= 3 && settings.quality !== 'low') { // even at half resolution the last sortie was slow: step down
     settings.quality = settings.quality === 'high' ? 'medium' : 'low'; save(); stage.setQuality(settings.quality); stage.sharpness = 1; stage.resize();
   }
   stage.struggling = 0;
-  await loading(options.mode === 'endless' ? 'Open Skies' : SECTORS[options.sector ?? 0].name);
+  await load(endless ? mapName(options.map ?? settings.sky) : mission.sectors[sector].name, endless ? 'Open Skies' : mission.title, { difficulty: settings.difficulty, ...options });
   show(); state = 'playing'; input.active = true; endTimer = 0; sound.quiet(false);
-  const s = SECTORS[world.sector];
-  if (world.mode === 'campaign') hud.announce(s.name, s.brief);
+  if (!endless) hud.announce(mission.sectors[sector].name, mission.sectors[sector].brief);
 }
 
 function pause() {
@@ -115,7 +127,7 @@ function pause() {
   document.exitPointerLock?.();
   show(el('div', { class: 'screen full' },
     el('div', {}, el('h2', {}, 'Paused'), controls()),
-    el('div', { class: 'menu' }, act('Resume', resume, true), act('Restart from checkpoint', retry), act('Settings', () => options(pauseAgain)), act('Quit to menu', menu))));
+    el('div', { class: 'menu' }, act('Resume', resume, true), act('Restart from checkpoint', retry), act('Manoeuvres', () => tricks(pauseAgain)), act('Settings', () => options(pauseAgain)), act('Quit to menu', menu))));
 }
 const pauseAgain = () => { state = 'playing'; pause(); };
 
@@ -124,7 +136,7 @@ function resume() {
   if (settings.mouse) input.lock();
 }
 
-const retry = () => play(world.mode === 'endless' ? { mode: 'endless' } : { ...checkpoint });
+const retry = () => play(world.mode === 'endless' ? { mode: 'endless', map: settings.sky } : { ...checkpoint });
 
 function stats() {
   const acc = world.shots ? `${Math.round((world.hits / world.shots) * 100)}%` : 'none fired';
@@ -139,24 +151,31 @@ function finish(won) {
   const endless = world.mode === 'endless', key = endless ? 'bestWave' : 'best', value = endless ? world.wave : world.score;
   const record = value > settings[key];
   if (record) settings[key] = value;
+  const index = world.missionIndex, mission = world.mission, next = MISSIONS[index + 1];
+  if (won) { settings.open = Math.max(settings.open, Math.min(MISSIONS.length - 1, index + 1)); settings.resume = next ? { mission: index + 1, sector: 0 } : null; if (!next) settings.done = true; }
   save();
-  const why = { terrain: 'You flew into the ground.', collision: 'You collided with an enemy jet.', strayed: 'You left the mission area and were lost.' }[lastBlow] ?? 'You were shot down.';
+  const why = { terrain: 'You flew into the ground.', collision: 'You collided with an enemy jet.', strayed: 'You left the mission area and were lost.', ward: 'Heron Two went down with Dr Sand aboard.' }[lastBlow] ?? 'You were shot down.';
+  if (endless || !won) {
+    show(el('div', { class: 'screen full' },
+      el('div', {}, el('h2', {}, endless ? `Down on wave ${world.wave}` : `${lastBlow === 'ward' ? 'Lost' : 'Down'} in ${world.sectors[world.sector].name}`), el('p', { class: 'lede' }, why), stats(), record && el('p', { class: 'lede' }, 'That is a new best.')),
+      !endless && routeStrip(mission, world.sector, world.progress),
+      el('div', { class: 'menu' }, act(endless ? 'Try again' : 'Retry from checkpoint', retry, true), act('Quit to menu', menu))));
+    return;
+  }
   show(el('div', { class: 'screen full' },
-    el('div', {}, el('h2', {}, won ? 'Feet wet. You made it.' : endless ? `Down on wave ${world.wave}` : `Down in ${SECTORS[world.sector].name}`),
-      el('p', { class: 'lede' }, won ? 'Fifty-six kilometres of defended airspace, and Varg is somewhere behind you on the hillside.' : why), stats(),
-      record && el('p', { class: 'lede' }, 'That is a new best.')),
-    !endless && routeStrip(world.sector, Math.min(CORRIDOR_END, world.progress)),
-    el('div', { class: 'menu' }, won ? act('Fly it again', () => play({ sector: 0 }), true) : act(endless ? 'Try again' : 'Retry from checkpoint', retry, true), act('Quit to menu', menu))));
+    el('div', { class: 'cols' }, el('div', { class: 'story' }, el('h2', {}, mission.won), mission.outro.map((p) => el('p', { class: 'lede' }, p))), el('div', {}, stats(), record && el('p', { class: 'lede' }, 'That is a new best.'))),
+    el('div', { class: 'menu' }, next ? act(`Next mission: ${next.title}`, () => briefing(index + 1), true) : act('Quit to menu', menu, true),
+      act('Fly it again', () => play({ mission: index })), next && act('Quit to menu', menu))));
 }
 
 // ------------------------------------------------------------------ screens
 
 const SIMPLE_KEYS = [
   ['Mouse', 'Point where you want to fly'], ['Left click', 'Shoot'], ['Right click', 'Fire a missile when it says LOCK'], ['Space', 'Drop flares to dodge a missile'],
-  ['W / S', 'Speed up / slow down'], ['Esc', 'Pause'], ['No mouse?', 'Arrows steer, F shoots, E fires'],
+  ['W / S', 'Speed up / slow down'], ['Hold Q', 'Manoeuvres: tap W A S D as shown'], ['Esc', 'Pause'], ['No mouse?', 'Arrows steer, F shoots, E fires'],
 ];
 const KEYS = [
-  ['Mouse', 'Point where you want to fly'], ['W S  A D', 'Pitch and roll by hand (arrows too)'], ['Q E', 'Rudder'], ['Shift', 'Afterburner'], ['X', 'Air brake'],
+  ['Mouse', 'Point where you want to fly'], ['W S  A D', 'Pitch and roll by hand (arrows too)'], ['Q E', 'Rudder'], ['Shift', 'Afterburner'], ['X', 'Air brake'], ['Hold Z', 'Manoeuvres: tap W A S D as shown'],
   ['Left click, Space', 'Cannon'], ['Right click, F', 'Missile, once locked'], ['R', 'Flares'], ['T, Tab', 'Next target'], ['C', 'Hold to watch the target'], ['V', 'Chase or nose view'], ['B', 'Hold to look back'], ['M', 'Mouse or keyboard flight'], ['P, Esc', 'Pause'], ...(desktop ? [['F11', 'Full screen or window']] : []),
 ];
 const controls = () => el('dl', { class: 'keys lede', style: 'max-width:none' }, (input.simple ? SIMPLE_KEYS : KEYS).flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
@@ -180,8 +199,19 @@ function options(back) {
       choice('Controls', 'scheme', [['simple', 'Simple'], ['expert', 'Expert']]),
       choice('Graphics', 'quality', [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], () => stage.setQuality(settings.quality)),
       range('Volume', 'volume', 0, 1, () => sound.setVolume()), range('Mouse sensitivity', 'sensitivity', 0.3, 2.5),
+      choice('Sun glare and lens streaks', 'flare', [['off', 'Off'], ['soft', 'Soft'], ['full', 'Full']], () => { stage.glare = GLARE[settings.flare]; }),
       check('Motion blur', 'blur', () => { stage.motionBlur = settings.blur; }), check('Fly with the mouse', 'mouse'), check('Invert pitch', 'invert')),
     el('p', { class: 'note' }, 'If the game stutters, choose Medium or Low graphics. Expert controls give you the stick itself: pitch, roll and rudder. A gamepad works too: left stick flies, triggers are throttle and brake.')),
+    el('div', { class: 'menu' }, act('Back', back, true))));
+}
+
+/** Every special manoeuvre, with the taps that call it. */
+function tricks(back) {
+  const seen = new Set(), rows = Object.values(MANEUVERS).filter((m) => { const pair = m.name; if (seen.has(pair)) return false; seen.add(pair); return true; });
+  const caps = (m) => { const both = Object.values(MANEUVERS).filter((o) => o.name === m.name).map((o) => [...o.keys].join(' ')); return both.join('  or  '); };
+  show(el('div', { class: 'screen full' },
+    el('div', {}, el('h2', {}, 'Manoeuvres'), el('p', { class: 'lede' }, `Hold ${input.simple ? 'Q' : 'Z'} and tap the letters. The jet flies the figure, you keep the trigger. Steer at any time to take over. On a gamepad, tap the directional pad: up is W, down is S.`),
+      el('dl', { class: 'keys lede', style: 'max-width:none' }, rows.flatMap((m) => [el('dt', {}, caps(m)), el('dd', {}, `${m.name}. ${m.tip.replace(/ (left|right)\b/, '')}.`)]))),
     el('div', { class: 'menu' }, act('Back', back, true))));
 }
 
@@ -193,36 +223,66 @@ function help() {
         el('p', { class: 'lede' }, 'Put the crosshair on the small lead circle, not on the jet. Rounds take a second to arrive, and it marks where they will meet.'),
         el('p', { class: 'lede' }, 'Missiles steer by the rotation of their line of sight to you. Turn across their path so that angle keeps changing, then drop flares when they are within 2 km.'),
         el('p', { class: 'lede' }, 'Launchers need to see you. Below the ridgeline, they cannot.'))),
-    el('div', { class: 'menu' }, act('Back', menu, true))));
+    el('div', { class: 'menu' }, act('Manoeuvres', () => tricks(help)), act('Back', menu, true))));
+}
+
+/** The sortie before you fly it: the story so far, the goal and the ground, over the place itself. */
+async function briefing(index) {
+  const m = MISSIONS[index];
+  sound.quiet(true);
+  await load(m.title, m.when, { mode: 'demo', map: m.map, hour: m.hour, from: m.sectors[0].start + 6500 }, true);
+  state = 'menu';
+  show(el('div', { class: 'screen' },
+    el('div', { class: 'story' }, el('h2', {}, m.title), el('p', { class: 'when' }, m.when), m.brief.map((p) => el('p', { class: 'lede' }, p)), el('p', { class: 'lede goal' }, m.objective)),
+    routeStrip(m, 0),
+    el('div', { class: 'menu' }, act('Take off', () => play({ mission: index }), true), act('All missions', campaign), act('Quit to menu', menu))));
+}
+
+function campaign() {
+  state = 'menu';
+  show(el('div', { class: 'screen' },
+    el('div', {}, el('h2', {}, 'Campaign'), el('p', { class: 'lede' }, 'Six missions over four maps. Finish one to open the next.')),
+    el('ol', { class: 'missions' }, MISSIONS.map((m, i) => {
+      const open = i <= settings.open;
+      return el('li', {}, el('button', { class: i === settings.open ? 'mission main' : 'mission', disabled: !open, onclick: () => briefing(i) }, el('b', {}, m.title), el('span', {}, open ? `${mapName(m.map)}. ${m.objective}` : `${mapName(m.map)}. Not yet open.`)));
+    })),
+    el('div', { class: 'menu' }, act('Back', menu))));
+}
+
+function openSkies() {
+  state = 'menu';
+  show(el('div', { class: 'screen' },
+    el('div', {}, el('h2', {}, 'Open Skies'), el('p', { class: 'lede' }, 'No mission and no end. Each wave is harder than the last, and every fifth is led by an ace.')),
+    choice('Where', 'sky', Object.keys(MAPS).map((id) => [id, mapName(id)])),
+    el('div', { class: 'menu' }, act('Take off', () => play({ mode: 'endless', map: settings.sky }), true), act('Back', menu))));
 }
 
 function menu() {
   const wasMenu = state === 'menu';
   state = 'menu'; input.active = false; sound.quiet(true);
-  if (!wasMenu || !world.player.invulnerable) begin({ mode: 'demo' }, true);
-  const go = settings.reached > 0;
+  if (!wasMenu || !world.player.invulnerable) begin({ mode: 'demo' }, true); // cruise whichever map is loaded
+  const at = settings.resume, m = at && MISSIONS[at.mission], fresh = !at && !settings.open;
   show(el('div', { class: 'screen' },
-    el('div', {}, el('h1', {}, 'Aerial Ace'), el('p', { class: 'lede' }, 'One jet, 56 kilometres of enemy airspace, and the best pilot they have waiting at the far end.')),
+    el('div', {}, el('h1', {}, 'Aerial Ace'), el('p', { class: 'lede' }, 'Eleven pilots flew this coast and were met every time by a fighter already waiting. You are the twelfth.')),
     el('div', { class: 'menu' },
       choice('Difficulty', 'difficulty', Object.entries(DIFFICULTY).map(([id, d]) => [id, d.name])),
-      go && act(`Continue from ${SECTORS[settings.reached].name}`, () => play({ sector: settings.reached }), true),
-      act(go ? 'Start from the coast' : 'Fly the mission', () => play({ sector: 0 }), !go),
-      act('Open Skies: endless dogfight', () => play({ mode: 'endless' })), act('Controls and tactics', help), act('Settings', () => options(menu)),
+      m && act(at.sector ? `Continue: ${m.title}, ${m.sectors[at.sector].name}` : `Continue: ${m.title}`, () => (at.sector ? play({ ...at }) : briefing(at.mission)), true),
+      fresh ? act('Start the campaign', () => briefing(0), true) : act('Campaign', campaign, !m),
+      act('Open Skies: endless dogfight', openSkies), act('Manoeuvres', () => tricks(menu)), act('Controls and tactics', help), act('Settings', () => options(menu)),
       desktop && act('Quit game', () => window.close()),
-      (settings.best > 0 || settings.bestWave > 0) && el('p', { class: 'note' }, [settings.best > 0 && `Best mission score ${settings.best}`, settings.bestWave > 0 && `Best wave ${settings.bestWave}`].filter(Boolean).join('. '))),
-    routeStrip(go ? settings.reached : 0)));
+      (settings.best > 0 || settings.bestWave > 0) && el('p', { class: 'note' }, [settings.best > 0 && `Best mission score ${settings.best}`, settings.bestWave > 0 && `Best wave ${settings.bestWave}`].filter(Boolean).join('. ')))));
 }
 
 // ------------------------------------------------------------------ main loop
 
 const goal = new Vector3();
 
-function demoFlight(dt) { // the menu backdrop cruises the coast on autopilot
+function demoFlight(dt) { // the menu backdrop cruises the valley on autopilot
   const p = world.player, s = world.progress + 1800, x = valleyCenter(s);
   goal.set(x, Math.max(520, surfaceAt(x, -s) + 380), -s).sub(p.pos).normalize();
   steerToward(p, goal, { aggression: 0.35 });
   world.step(dt);
-  if (world.progress > 20000) begin({ mode: 'demo' }, true);
+  if (world.progress > CORRIDOR_END - 9000) begin({ mode: 'demo', hour: world.hour }, true);
   const t = performance.now() / 9000;
   menuLook.setFromAxisAngle(goal.set(0, 1, 0), Math.PI * 0.82 + Math.sin(t) * 0.35).multiply(new Quaternion().setFromAxisAngle(goal.set(1, 0, 0), -0.08));
 }
@@ -276,7 +336,7 @@ async function boot() {
   begin({ mode: 'demo' }, true);
   document.fonts.load('400 16px "B612 Mono"').catch(() => {});
   await document.fonts.load('700 40px B612').catch(() => {});
-  await loading('Aerial Ace');
+  await load('Aerial Ace');
   menu();
   requestAnimationFrame(frame);
 }
@@ -284,5 +344,5 @@ boot();
 
 // Opened with #test, the page hands its internals to the browser smoke test.
 if (location.hash === '#test') {
-  window.aerialAce = { stage, hud, input, settings, alerts, play, menu, advance, steerToward, get world() { return world; }, get state() { return state; }, get view() { return view; }, set view(v) { view = v; } };
+  window.aerialAce = { stage, hud, input, settings, alerts, play, menu, briefing, begin, load, advance, steerToward, get world() { return world; }, get state() { return state; }, get view() { return view; }, set view(v) { view = v; } };
 }

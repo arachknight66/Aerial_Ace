@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { buildJet } from './jets.js';
+import { buildJet, body, foil, mirrored, flameMaterial } from './jets.js';
 import { structureMaterial } from './pbr.js';
 
 // Ground targets, built from code like everything else. Aircraft live in jets.js.
@@ -19,12 +19,37 @@ const paint = (geo, hex) => {
 const at = (g, x, y, z) => g.translate(x, y, z);
 const box = (w, h, d, x, y, z, c) => paint(at(new THREE.BoxGeometry(w, h, d), x, y, z), c);
 
+/** A hull from its deck outline: half-breadth at stations bow to stern, drawn in towards the waterline. */
+function hull(length, beam, depth, c) {
+  const h = length / 2, half = [[-h, 0.02], [-h * 0.8, 0.36], [-h * 0.5, 0.8], [-h * 0.15, 1], [h * 0.7, 0.96], [h, 0.8]], shape = new THREE.Shape();
+  half.forEach(([z, b], i) => shape[i ? 'lineTo' : 'moveTo'](b * beam / 2, z)); [...half].reverse().forEach(([z, b]) => shape.lineTo(-b * beam / 2, z));
+  const g = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false }); g.rotateX(Math.PI / 2); // deck at y = 0, keel below
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) { const z = p.getZ(i), low = p.getY(i) < -depth / 2, bow = Math.max(0, -z / h - 0.35); if (low) p.setX(i, p.getX(i) * 0.72); p.setY(i, p.getY(i) + bow * bow * depth * 0.9); if (low && z < -h * 0.7) p.setZ(i, z + length * 0.045); }
+  g.computeVertexNormals();
+  return paint(g, c);
+}
+
+function warship(L, big) {
+  const grey = 0x6f767c, light = 0x868d92, dark = 0x2b2f33, deck = big ? 9 : 6, k = L / 80, parts = [paint(at(hull(L, L * 0.13, deck + 5, grey), 0, deck, 0), grey)];
+  const b = (w, h, d, y, z, c = light) => parts.push(box(w, h, d, 0, deck + y + h / 2, z, c)), tube = (r0, r1, h, x, y, z, c) => parts.push(paint(at(new THREE.CylinderGeometry(r0, r1, h, 12), x, deck + y + h / 2, z), c));
+  b(8 * k * 0.8, 4, 34 * k, 0, 2 * k); b(7 * k * 0.8, 3.4, 13 * k, 4, -8 * k); b(6 * k * 0.8, 0.9, 13.2 * k, 5.6, -8 * k, dark); b(5 * k * 0.8, 3, 7 * k, 7.4, -7 * k);
+  tube(0.4, 1.3 * k, 13, 0, 9, -4 * k, grey); b(6 * k, 0.4, 0.5, 17, -4 * k, dark); b(3.4 * k, 0.4, 0.5, 20, -4 * k, dark); // mast and yards
+  b(4 * k * 0.8, 6, 6 * k, 3.6, 6 * k); b(3 * k * 0.8, 1, 5 * k, 9.5, 6 * k, dark); // funnel
+  const gun = (z, way) => { b(3.4 * k, 2.4, 4.4 * k, 0, z); const t = new THREE.CylinderGeometry(0.16 * k, 0.22 * k, 6 * k, 8); t.rotateX(Math.PI / 2 - 0.2 * way); parts.push(paint(at(t, 0, deck + 2, z - way * 4.6 * k), dark)); };
+  gun(-24 * k, 1);
+  if (big) { gun(-31 * k + 18 * k, 1); b(6 * k, 5, 15 * k, 3, 17 * k); b(3.6 * k, 3, 3.6 * k, 8, 17 * k, dark); gun(29 * k, -1); for (const x of [-1, 1]) for (const z of [-4, 0, 4]) parts.push(box(1.3 * k, 1.3 * k, 3.6 * k, x * 3.9 * k, deck + 6, 12 * k + z * k, dark)); }
+  else for (const x of [-1, 1]) { const t = box(1.6, 1.6, 8, 0, 0, 0, dark); t.rotateX(0.2); t.rotateY(x * 0.35); parts.push(at(t, x * 2.4, deck + 5.4, 13)); }
+  parts.push(box(6 * k, 0.25, 11 * k, 0, deck + 0.15, 33 * k, 0x3c4146)); // flight deck
+  return { parts, top: deck + 22, z: -4 * k };
+}
+
 let steelMat, matteMat;
 const steel = () => (steelMat ??= structureMaterial({ metalness: 0.6, roughness: 0.6, scale: 0.05 }));
 const concreteMat = () => (matteMat ??= structureMaterial());
 
 export function buildGround(kind) {
-  const matte = kind === 'hangar' || kind === 'tank' ? steel() : concreteMat();
+  const matte = ['hangar', 'tank', 'ship', 'cruiser', 'relay'].includes(kind) ? steel() : concreteMat();
   const group = new THREE.Group(), parts = [];
   const olive = 0x4d5140, dark = 0x2c2e29, concrete = 0x7f7d76;
   let spinner = null;
@@ -47,6 +72,24 @@ export function buildGround(kind) {
     const arch = new THREE.SphereGeometry(1, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2); arch.scale(24, 17, 34);
     parts.push(paint(at(arch, 0, -5, 0), 0x6c7068), box(26, 11, 4, 0, 0, 32, dark), box(56, 3, 74, 0, -6, 0, concrete));
   }
+  if (kind === 'ship' || kind === 'cruiser') {
+    const s = warship(kind === 'ship' ? 80 : 165, kind === 'cruiser'); parts.push(...s.parts);
+    spinner = new THREE.Mesh(box(kind === 'ship' ? 6 : 11, 1.6, 0.6, 0, 0, 0, 0x3a3f44), steel()); spinner.position.set(0, s.top, s.z);
+  } else if (kind === 'relay') { // lattice mast with drum aerials
+    parts.push(box(16, 6, 16, 0, -1, 0, concrete), box(9, 4, 6, 11, 2, 0, 0x8d8b80));
+    const bar = (x0, y0, z0, x1, y1, z1, r, c) => { const a = new THREE.Vector3(x0, y0, z0), b = new THREE.Vector3(x1, y1, z1), l = a.distanceTo(b), t = new THREE.CylinderGeometry(r, r, l, 5); t.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).divideScalar(l))); parts.push(paint(at(t, ...a.add(b).multiplyScalar(0.5).toArray()), c)); };
+    const wide = (y) => 5.5 - 4.6 * (y / 62), corner = [[1, 1], [1, -1], [-1, -1], [-1, 1]];
+    for (let i = 0; i < 8; i++) { const y0 = 2 + i * 7.5, y1 = y0 + 7.5, a = wide(y0), b = wide(y1), c = i % 2 ? 0xd8d4c8 : 0xb23a28;
+      corner.forEach(([x, z], j) => { const [u, v] = corner[(j + 1) % 4]; bar(x * a, y0, z * a, x * b, y1, z * b, 0.34, c); bar(x * a, y0, z * a, u * b, y1, v * b, 0.17, c); bar(x * b, y1, z * b, u * b, y1, v * b, 0.17, c); }); }
+    for (const [y, r] of [[30, 0], [38, 2.1], [46, 4.2]]) { const d = new THREE.CylinderGeometry(3, 3, 2, 18); d.rotateX(Math.PI / 2); d.translate(0, 0, wide(y) + 1.6); d.rotateY(r); parts.push(paint(at(d, 0, y, 0), 0xc9c8c0)); }
+    bar(0, 60, 0, 0, 72, 0, 0.2, 0xb23a28);
+  } else if (kind === 'dome') { // Halcyon: a pale faceted dome on a ring of buildings
+    const d = new THREE.IcosahedronGeometry(36, 4); d.translate(0, 12, 0); const n = d.attributes.position.count, col = new Float32Array(n * 3), A = new THREE.Color(0x9fb9bd), B = new THREE.Color(0x7f9ca2);
+    for (let i = 0; i < n; i++) (Math.floor(i / 3) * 7 % 5 < 2 ? A : B).toArray(col, i * 3);
+    d.computeVertexNormals(); d.deleteAttribute('uv'); d.setAttribute('color', new THREE.BufferAttribute(col, 3)); parts.push(d);
+    parts.push(paint(at(new THREE.CylinderGeometry(52, 54, 14, 32), 0, 3, 0), 0x8b8a86), paint(at(new THREE.CylinderGeometry(52.3, 52.3, 2, 32), 0, 7.5, 0), 0x25292c));
+    for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2, b = box(16, 20, 12, 0, 6, 62, 0x7b7a76); b.rotateY(a); parts.push(b); }
+  }
   if (kind === 'parked') {
     const j = buildJet('fighter');
     j.position.y = -2.6;
@@ -55,4 +98,20 @@ export function buildGround(kind) {
   } else group.add(new THREE.Mesh(mergeGeometries(parts), matte));
   if (spinner) { group.add(spinner); group.userData.spinner = spinner; }
   return group;
+}
+
+// ------------------------------------------------------------------ Heron Two: a high-wing twin-jet transport
+
+export function buildCourier() {
+  const white = 0xd9dcdc, blue = 0x2f5f86, dark = 0x1a1d20, root = new THREE.Group(), flame = flameMaterial();
+  const wing = { le0: [1.4, 2.3, -4.5], ch0: 5.6, le1: [17, 1.4, 0.2], ch1: 2, t: 0.12, n: [0, 1, 0] }, tail = { le0: [0, 8.2, 13.6], ch0: 3.4, le1: [6, 8.3, 15.6], ch1: 1.7, t: 0.09, n: [0, 1, 0] };
+  const fuselage = body([[-16, 0.05, 0.05, 0.05, -0.6], [-15, 0.9, 0.8, 0.8, -0.45], [-13, 1.75, 1.7, 1.6, -0.1], [-10.5, 2.1, 2.3, 2.1, 0, 2.2], [4, 2.1, 2.3, 2.1, 0, 2.2], [9, 1.8, 2.1, 1.3, 0.4], [14, 0.9, 1.3, 0.6, 1.2], [17, 0.15, 0.3, 0.2, 1.9]]);
+  const engine = body([[-6.6, 0.95, 0.95, 0.95, 0.4], [-6, 1.15, 1.15, 1.15, 0.4], [-3, 1.1, 1.1, 1.1, 0.4], [-1.6, 0.7, 0.7, 0.7, 0.45]], { x: 5.6, sides: 24 }), mouth = body([[-6.5, 0.9, 0.9, 0.9, 0.4], [-5.6, 0.2, 0.2, 0.2, 0.4]], { x: 5.6, sides: 20, inward: true });
+  const pylon = box(0.3, 1.4, 3, 5.6, 1.5, -2.8, white), fin = foil({ le0: [0, 1.9, 9.5], ch0: 5.6, le1: [0, 8.3, 13.4], ch1: 3.6, t: 0.1, n: [1, 0, 0] });
+  const both = (g) => [...g, ...mirrored(g)], parts = [paint(fuselage, white)];
+  parts.push(...both(foil(wing)).map((g) => paint(g, white)), ...both(foil(tail)).map((g) => paint(g, blue)), ...fin.map((g) => paint(g, blue)), ...both([engine]).map((g) => paint(g, blue)), ...both([mouth]).map((g) => paint(g, dark)), ...both([pylon]).map((g) => paint(g, white)));
+  parts.push(box(2.7, 0.55, 0.8, 0, 1.15, -13.5, dark), box(4.26, 0.3, 17, 0, 0.55, -2.5, blue));
+  root.add(new THREE.Mesh(mergeGeometries(parts), structureMaterial({ metalness: 0.35, roughness: 0.45, scale: 0.05 })));
+  root.userData = { flame, wingtip: [17, 1.4, 2], animate: null };
+  return root;
 }

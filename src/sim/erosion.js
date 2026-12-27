@@ -6,11 +6,12 @@ const X0 = -9600, S0 = 3000, CELL = 32, W = 600, H = 1580;
 const DROPS = 300000, LIFE = 46, INERTIA = 0.06, CAPACITY = 5, ERODE = 0.32, DEPOSIT = 0.28, EVAPORATE = 0.022, MIN_SLOPE = 0.012;
 
 let delta = null, flow = null;
+const done = new Map(); // finished maps, 7 MB each, so going back to one is instant
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 
 /** `raw(x, z)` is the terrain before rain; `hold(x, z)` is 0 where rock must not move. */
-export function erode(raw, hold) {
-  if (delta) return;
+export function erode(id, raw, hold) {
+  if (done.has(id)) { [delta, flow] = done.get(id); return; }
   const n = W * H, h = new Float32Array(n), wet = new Float32Array(n), base = new Float32Array(n);
   for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) base[j * W + i] = h[j * W + i] = raw(X0 + i * CELL, -(S0 + j * CELL)) / CELL; // in cell units, so slopes are true
   let seed = 90210;
@@ -54,7 +55,7 @@ export function erode(raw, hold) {
     d[c] = Math.max(-90, Math.min(45, s * CELL)) * edge * hold(X0 + i * CELL, -(S0 + j * CELL));
     flow[c] = 1 - Math.exp(-wet[c] / 14);
   }
-  delta = d;
+  delta = d; done.set(id, [d, flow]);
 }
 
 /** Quadratic B-spline lookup: smooth slopes, so no grid shows in the lighting. */

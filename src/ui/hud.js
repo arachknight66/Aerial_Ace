@@ -1,10 +1,11 @@
 import { Vector3 } from 'three';
 import { leadPoint } from '../sim/ballistics.js';
 import { surfaceAt, valleyCenter, valleyWidth, CORRIDOR_END } from '../sim/terrain.js';
-import { SECTORS } from '../sim/mission.js';
+import { MANEUVERS, Maneuver } from '../sim/maneuver.js';
 import { PLAYER, GUN } from '../sim/config.js';
 
 const INK = '#a9ffc4', DIM = '#8fd3a6', FOE = '#ff7a5c', AMBER = '#ffc46b', SHADE = 'rgba(4,14,16,0.75)';
+const ENEMY_VOICES = new Set(['VARG', 'HALCYON', 'BANDIT']);
 const v = new Vector3(), lead = new Vector3(), dir = new Vector3();
 const DEG = 180 / Math.PI;
 const km = (m) => (m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m / 10) * 10} m`);
@@ -24,7 +25,8 @@ export class Hud {
     this.W = innerWidth / this.k; this.H = innerHeight / this.k;
   }
 
-  reset() { this.log = []; this.toast = null; this.radio = []; this.hurt = 0; this.hitMark = 0; }
+  reset() { this.log = []; this.toast = null; this.radio = []; this.hurt = 0; this.hitMark = 0; this.trick = null; }
+  note(text, t = 2.5) { this.log.unshift({ text, pts: '', t }); this.log.length = Math.min(4, this.log.length); }
   announce(title, sub) { this.toast = { title, sub, t: 5 }; }
 
   event(type, e, world) {
@@ -38,8 +40,12 @@ export class Hud {
       else if (e.by === 'us') this.hitMark = 0.18;
     } else if (type === 'sector') this.announce(e.sector.name, `${e.sector.brief} Checkpoint reached. Jet repaired and rearmed.`);
     else if (type === 'wave') this.announce(`Wave ${e.wave}`, e.wave % 5 === 0 ? 'Varg is leading this one.' : e.wave > 1 ? 'Rearmed and partly repaired.' : 'Clear skies. Hold as long as you can.');
-    else if (type === 'nolock') { this.log.unshift({ text: 'No lock yet: point at them a moment longer', pts: '', t: 2 }); this.log.length = Math.min(4, this.log.length); }
-    else if (type === 'decoyed' && e.from === world.player) this.log.unshift({ text: 'Missile decoyed', pts: '', t: 2.5 });
+    else if (type === 'nolock') this.note('No lock yet: point at them a moment longer', 2);
+    else if (type === 'decoyed' && e.from === world.player) this.note('Missile decoyed');
+    else if (type === 'refused') this.note(e.why, 3);
+    else if (type === 'trick') this.trick = e.name;
+    else if (type === 'trickOver') this.trick = null;
+    else if (type === 'goal' && world.sectors[world.sector + 1]) this.announce({ destroy: 'All targets destroyed', hold: 'Sky clear', duel: 'Varg is down' }[e.sector.goal] ?? 'Clear', e.sector.goal === 'destroy' ? 'Continue north.' : '');
   }
 
   project(p, camera) {
@@ -83,6 +89,7 @@ export class Hud {
     this.objective(world);
     this.warnings(world, alerts);
     this.killLog(dt);
+    this.combos(p, input);
     this.banner(dt);
     if (input.settings.mouse && !input.locked) this.text(input.simple ? 'Click to fly with the mouse, or steer with the arrow keys' : 'Click to fly with the mouse, or press M for keyboard flight', this.W / 2, this.H * 0.68, { size: 15, align: 'center', color: '#fff' });
   }
@@ -102,15 +109,17 @@ export class Hud {
 
   markers(world, camera) {
     const p = world.player, { W, H } = this;
+    if (world.ward?.alive) this.friend(world.ward, p, camera);
+    const marks = world.ground.filter((g) => g.mark && g.alive && g.sector === world.sector), nearest = marks.sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos))[0];
     for (const e of [...world.enemies, ...world.ground]) {
       if (!e.alive) continue;
       const range = e.pos.distanceTo(p.pos);
-      if (range > (e.isGround ? 5200 : 10000)) continue;
+      if (range > (e.mark ? (e.sector === world.sector ? 16000 : 5200) : e.isGround ? 5200 : 10000)) continue;
       const s = this.project(e.pos, camera), locked = e === p.target;
       const on = s.front && s.x > 20 && s.x < W - 20 && s.y > 20 && s.y < H - 20;
       if (on) {
-        const color = e.kind === 'ace' ? AMBER : FOE;
-        const b = locked ? 17 : e.isGround ? 8 : 11;
+        const color = e.kind === 'ace' || e.mark ? AMBER : FOE;
+        const b = locked ? 17 : e.mark ? 12 : e.isGround ? 8 : 11;
         if (e.isGround) this.stroke((c) => { c.moveTo(s.x, s.y - b); c.lineTo(s.x + b, s.y); c.lineTo(s.x, s.y + b); c.lineTo(s.x - b, s.y); c.closePath(); }, color, locked ? 2 : 1.2);
         else this.stroke((c) => { const k = b * 0.45; for (const [i, j] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { c.moveTo(s.x + i * b, s.y + j * (b - k)); c.lineTo(s.x + i * b, s.y + j * b); c.lineTo(s.x + i * (b - k), s.y + j * b); } }, color, locked ? 2.2 : 1.4);
         if (locked) {
@@ -123,8 +132,8 @@ export class Hud {
             this.stroke((c) => { c.moveTo(s.x, s.y - d); c.lineTo(s.x + d, s.y); c.lineTo(s.x, s.y + d); c.lineTo(s.x - d, s.y); c.closePath(); }, solid ? AMBER : INK, solid ? 2.4 : 1.2);
             if (solid) this.text('LOCK', s.x, s.y - d - 11, { size: 13, color: AMBER, align: 'center', bold: true });
           }
-        } else if (!e.isGround) this.text(km(range), s.x, s.y + b + 10, { size: 11, color, align: 'center' });
-      } else if (locked || (!e.isGround && range < 2500)) this.edgeArrow(e.pos, camera, locked ? AMBER : FOE, locked ? km(range) : '');
+        } else if (!e.isGround || e.mark) this.text(km(range), s.x, s.y + b + 10, { size: 11, color, align: 'center' });
+      } else if (locked || e === nearest || (!e.isGround && range < 2500)) this.edgeArrow(e.pos, camera, locked || e.mark ? AMBER : FOE, locked || e.mark ? km(range) : '');
     }
     for (const m of world.missiles) if (m.target === p) {
       const s = this.project(m.pos, camera);
@@ -133,6 +142,33 @@ export class Hud {
         this.text(km(m.pos.distanceTo(p.pos)), s.x, s.y + 20, { size: 12, color: '#ff3b2f', align: 'center', bold: true });
       } else this.edgeArrow(m.pos, camera, '#ff3b2f', 'MSL');
     }
+  }
+
+  friend(ac, p, camera) {
+    const { W, H } = this, s = this.project(ac.pos, camera), blue = '#8fd0ff', hull = `${Math.ceil((ac.hp / ac.maxHp) * 100)}%`;
+    if (!(s.front && s.x > 20 && s.x < W - 20 && s.y > 20 && s.y < H - 20)) { this.edgeArrow(ac.pos, camera, blue, km(ac.pos.distanceTo(p.pos))); return; }
+    this.stroke((c) => { c.moveTo(s.x + 15, s.y); c.arc(s.x, s.y, 15, 0, 7); }, blue, 1.6);
+    this.text(ac.name, s.x + 22, s.y - 7, { size: 13, color: blue, bold: true });
+    this.text(`${km(ac.pos.distanceTo(p.pos))}  ${hull}`, s.x + 22, s.y + 9, { size: 13, color: ac.hp < ac.maxHp * 0.4 ? '#ff5a45' : blue });
+  }
+
+  /** While the manoeuvre key is held: what each run of taps does, and which are open to you now. */
+  combos(p, input) {
+    const { W, H } = this, box = 19;
+    if (this.trick) { this.text(this.trick, W / 2, H * 0.72, { size: 22, align: 'center', bold: true, mono: false, color: '#fff' }); this.text('Steer to take over', W / 2, H * 0.72 + 23, { size: 12, align: 'center', color: DIM }); }
+    if (!input.combo.open) return;
+    const list = Object.entries(MANEUVERS), rows = Math.ceil(list.length / 2), x0 = W / 2 - 290, y0 = H * 0.6, c = this.c;
+    c.fillStyle = 'rgba(6,20,22,0.74)'; c.fillRect(x0 - 22, y0 - 26, 624, rows * 27 + 26);
+    list.forEach(([id, m], i) => {
+      const x = x0 + Math.floor(i / rows) * 300, y = y0 + (i % rows) * 27, why = Maneuver.refuse(id, p), on = m.keys.startsWith(input.combo.taps), color = why || !on ? 'rgba(170,215,185,0.62)' : INK;
+      [...m.keys].forEach((k, j) => {
+        const lit = on && j < input.combo.taps.length;
+        this.stroke((g) => g.rect(x + j * (box + 3), y - box / 2, box, box), lit ? AMBER : color, lit ? 2 : 1.1);
+        this.text(k, x + j * (box + 3) + box / 2, y + 1, { size: 12, align: 'center', bold: true, color: lit ? AMBER : color });
+      });
+      const side = /Left$/.test(id) ? ' left' : /Right$/.test(id) ? ' right' : '';
+      this.text(why ? why.replace(/:.*/, '') : `${m.name}${side}`, x + 76, y + 1, { size: 13, mono: false, color });
+    });
   }
 
   edgeArrow(pos, camera, color, label) {
@@ -275,8 +311,8 @@ export class Hud {
     for (const g of world.ground) {
       if (!g.alive || g.pos.distanceTo(p.pos) > range * 1.8) continue;
       const [x, y] = map(g.pos.x, g.pos.z);
-      if (g.kind === 'sam' && world.radarUp(g.sector)) { c.beginPath(); c.arc(x, y, (g.spec.range / range) * R, 0, 7); c.strokeStyle = g.sees ? 'rgba(255,90,60,0.8)' : 'rgba(255,122,92,0.28)'; c.lineWidth = 1; c.stroke(); }
-      c.fillStyle = FOE; c.fillRect(x - 2, y - 2, 4, 4);
+      if (g.spec.role === 'missile' && world.radarUp(g.sector)) { c.beginPath(); c.arc(x, y, (g.spec.range / range) * R, 0, 7); c.strokeStyle = g.sees ? 'rgba(255,90,60,0.8)' : 'rgba(255,122,92,0.28)'; c.lineWidth = 1; c.stroke(); }
+      const m = g.mark && g.sector === world.sector ? 3.5 : 2; c.fillStyle = m > 2 ? AMBER : FOE; c.fillRect(x - m, y - m, m * 2, m * 2);
     }
     for (const e of world.enemies) if (e.alive) {
       let [x, y] = map(e.pos.x, e.pos.z);
@@ -285,6 +321,7 @@ export class Hud {
       c.save(); c.translate(x, y); c.rotate(h); c.beginPath(); c.moveTo(0, -7); c.lineTo(4.5, 5); c.lineTo(-4.5, 5); c.closePath();
       c.fillStyle = e === p.target ? AMBER : FOE; c.fill(); c.restore();
     }
+    if (world.ward?.alive) { const [x, y] = map(world.ward.pos.x, world.ward.pos.z); c.fillStyle = '#8fd0ff'; c.beginPath(); c.arc(x, y, 4, 0, 7); c.fill(); }
     for (const m of world.missiles) { const [x, y] = map(m.pos.x, m.pos.z); c.fillStyle = m.side === 'us' ? INK : (this.t * 8) % 2 < 1 ? '#ff3b2f' : '#fff'; c.beginPath(); c.arc(x, y, 2.4, 0, 7); c.fill(); }
     c.restore();
     this.stroke((g) => { g.moveTo(cx + R, cy); g.arc(cx, cy, R, 0, 7); }, DIM, 1.4);
@@ -298,17 +335,28 @@ export class Hud {
       this.text(`${world.livingEnemies.length} hostile · ${world.kills} shot down · ${world.score}`, x, 57, { size: 13, color: DIM });
       return;
     }
-    const s = SECTORS[world.sector], hostile = world.livingEnemies.length;
+    const s = world.sectors[world.sector], hostile = world.livingEnemies.length, next = world.sectors[world.sector + 1], met = world.goalMet();
     this.text(`${world.sector + 1}. ${s.name}`, x, 34, { size: 18, bold: true, mono: false });
-    const next = SECTORS[world.sector + 1]?.start ?? CORRIDOR_END;
-    const left = Math.max(0, next - world.progress);
-    let goal = world.sector < 4 ? `Checkpoint ${km(left)} north` : world.aceDown ? `Safe waters ${km(left)} north` : 'Shoot down Varg';
-    this.text(goal, x, 58, { size: 14, color: world.sector === 4 && !world.aceDown ? AMBER : INK });
+    this.text(this.goalText(world, s, next, met), x, 58, { size: 14, color: s.goal && !met ? AMBER : INK });
     this.text(`${hostile ? `${hostile} hostile · ` : ''}${world.score}`, x, 79, { size: 13, color: DIM });
-    const w = 190, y = 100;
+    const w = 190, y = 100, a = world.sectors[0].start, span = Math.max(1, world.exit - a), at = (q) => x + Math.min(1, Math.max(0, (q - a) / span)) * w;
+    if (s.goal === 'hold' || s.goal === 'duel' && s.last) return; // these are fought in one place
     this.stroke((c) => { c.moveTo(x, y); c.lineTo(x + w, y); }, 'rgba(169,255,196,0.3)', 2);
-    for (const q of SECTORS) this.stroke((c) => { const t = x + (q.start / CORRIDOR_END) * w; c.moveTo(t, y - 3); c.lineTo(t, y + 3); }, DIM, 1);
-    this.stroke((c) => { const t = x + Math.min(1, Math.max(0, world.progress / CORRIDOR_END)) * w; c.moveTo(t, y - 6); c.lineTo(t, y + 6); }, AMBER, 2.4);
+    for (const q of world.sectors) this.stroke((c) => { c.moveTo(at(q.start), y - 3); c.lineTo(at(q.start), y + 3); }, DIM, 1);
+    if (world.ward) this.stroke((c) => { const t = at(-world.ward.pos.z); c.moveTo(t, y - 6); c.lineTo(t, y + 6); }, '#8fd0ff', 2.4);
+    this.stroke((c) => { const t = at(world.progress); c.moveTo(t, y - 6); c.lineTo(t, y + 6); }, AMBER, 2.4);
+  }
+
+  goalText(world, s, next, met) {
+    const north = (to) => km(Math.max(0, to - world.progress));
+    if (s.goal === 'escort') return `Protect Heron Two: ${km(Math.max(0, (next?.start ?? world.exit) + world.ward.pos.z))} to go`;
+    if (!met) {
+      if (s.goal === 'duel') return 'Shoot down Varg';
+      if (s.goal === 'hold') return 'Clear the sky';
+      const n = world.marksLeft(); return `${n} ${n === 1 ? 'target' : 'targets'} left, marked in amber`;
+    }
+    if (s.last || s.goal === 'hold') return 'Sky clear';
+    return next ? `Checkpoint ${north(next.start)} north` : `Way out ${north(world.exit)} north`;
   }
 
   warnings(world, alerts) {
@@ -364,7 +412,7 @@ export class Hud {
     if (m.t > hold) { this.radio.shift(); return; }
     const c = this.c, y = this.H - 92, shown = m.text.slice(0, Math.ceil(m.t * 55));
     c.globalAlpha = Math.min(1, (hold - m.t) * 3);
-    this.text(m.who, this.W / 2, y - 22, { size: 12, align: 'center', bold: true, color: m.who === 'VARG' ? FOE : AMBER });
+    this.text(m.who, this.W / 2, y - 22, { size: 12, align: 'center', bold: true, color: ENEMY_VOICES.has(m.who) ? FOE : AMBER });
     const words = shown.split(' '), max = Math.min(640, this.W - 480); let line = '', row = 0;
     this.font(16, false, false);
     for (const wd of words) {

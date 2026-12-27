@@ -51,7 +51,7 @@ export class Pilot {
   }
 
   step(dt, attacking) {
-    const { ac, world } = this, player = world.player, c = ac.controls;
+    const { ac, world } = this, player = this.prey, c = ac.controls;
     this.timer -= dt; this.gunCool -= dt; this.flareCool -= dt; this.jink += dt; this.think -= dt;
     if (!player.alive) {
       this.goal.set(ac.forward.x, 0.05, ac.forward.z); c.burner = c.brake = 0;
@@ -62,7 +62,8 @@ export class Pilot {
 
     to.subVectors(player.pos, ac.pos);
     const range = to.length(); to.divideScalar(range);
-    const off = angle(to, ac.forward), nose = -to.dot(player.forward); // nose = 1: the player points straight at us
+    side.subVectors(ac.pos, world.player.pos); const reach = side.length();
+    const off = angle(to, ac.forward), nose = reach > 2500 && player !== world.player ? -1 : side.dot(world.player.forward) / reach; // nose = 1: the player points straight at us
     if (this.think <= 0) { this.think = 0.34 - 0.16 * this.skill; this.decide(range, nose, attacking); }
 
     if (this.state === 'evade') this.evade(dt);
@@ -90,6 +91,12 @@ export class Pilot {
     this.fight(dt, range, off, attacking);
   }
 
+  /** Whom to hunt. With a transport to kill, every second pilot goes for it, unless the player is on them. */
+  get prey() {
+    const { world } = this;
+    return world.ward?.alive && (this.slot % 2 === 0 || !world.player.alive) ? world.ward : world.player;
+  }
+
   // ---------------------------------------------------------------- deciding
 
   decide(range, nose, attacking) {
@@ -108,7 +115,7 @@ export class Pilot {
 
   /** Predict the player twice, fly every manoeuvre against both, keep the best. */
   choose(hunted) {
-    const { ac, world } = this, player = world.player;
+    const { ac, world } = this, player = this.prey;
     this.predict(player);
     let best = -Infinity, pick = this.plan;
     for (const name of NAMES) {
@@ -200,7 +207,7 @@ export class Pilot {
 
   /** Not our turn: get round to the side the player is not looking at, high, and wait. */
   bracket(range) {
-    const { ac, world } = this, player = world.player, c = ac.controls;
+    const { ac } = this, player = this.prey, c = ac.controls;
     side.copy(player.right).setY(0).normalize();
     const flank = this.slot % 2 ? 1 : -1;
     aim.copy(player.pos).addScaledVector(player.vel, 2.5).addScaledVector(side, flank * (1300 + 350 * this.slot)).addScaledVector(player.forward, -900);
@@ -229,7 +236,7 @@ export class Pilot {
       if (d < 260 && d > 0) this.goal.normalize().addScaledVector(side, (0.9 * (1 - d / 260)) / d);
     }
     if (range < 340) {
-      side.subVectors(world.player.vel, ac.vel); los.subVectors(world.player.pos, ac.pos);
+      side.subVectors(this.prey.vel, ac.vel); los.subVectors(this.prey.pos, ac.pos);
       if (los.dot(side) < 0) this.goal.normalize().addScaledVector(ac.up, 0.8);
     }
     terrainPush(ac, this.goal, { margin: 190, perSecond: 32, ahead: [0.6, 1.4, 2.4, 3.6, 5] });
@@ -240,15 +247,15 @@ export class Pilot {
     if (this.burst > 0) {
       this.burst -= dt;
       world.fireGun(ac, dt, (1.25 - this.skill) * 0.022);
-    } else if (offensive && attacking && range < 950 && this.gunCool <= 0 && leadPoint(ac, world.player, aim) !== null) {
+    } else if (offensive && attacking && range < 950 && this.gunCool <= 0 && leadPoint(ac, this.prey, aim) !== null) {
       dir.subVectors(aim, ac.pos).normalize();
       if (dir.dot(ac.forward) > Math.cos(0.045)) { this.burst = 0.35 + 0.5 * this.skill; this.gunCool = 1.7 - this.skill * 0.8; }
     }
     // Missiles go only when geometry favours them: a target crossing fast or too close wastes the shot.
-    const crossing = Math.abs(world.player.forward.dot(to));
+    const crossing = Math.abs(this.prey.forward.dot(to));
     const canLock = offensive && attacking && off < 0.4 && range > 700 && range < 3300 && (crossing > 0.35 || this.skill < 0.7);
     this.lock = canLock ? this.lock + dt : Math.max(0, this.lock - dt * 2);
-    if (this.lock > 1.8 && world.enemyMayLaunch()) { this.lock = -3; world.launch(ac, world.player, 'enemy'); }
+    if (this.lock > 1.8 && world.enemyMayLaunch(this.prey)) { this.lock = -3; world.launch(ac, this.prey, 'enemy'); }
   }
 }
 

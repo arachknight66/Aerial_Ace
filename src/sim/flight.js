@@ -54,6 +54,7 @@ export class Aircraft {
     this.spool = 0.7; // engine state, lags the throttle; above 1 means afterburner
     this.alpha = 0.03; this.beta = 0; this.load = 1; this.mach = 0.75; this.stalled = false;
     this.right = X.clone(); this.up = Y.clone(); this.forward = NZ.clone();
+    this.override = null; this.boost = 1; this.push = 1; // set by maneuver.js: direct body rates, extra g, extra thrust
     this.updateAxes();
   }
 
@@ -81,20 +82,21 @@ export class Aircraft {
     this.mach = V / speedOfSound(this.pos.y);
 
     // --- forces
-    const cl = liftCoefficient(this.alpha, p);
+    const most = (Math.max(p.gMax * this.boost, 9.5) * p.mass * G) / qS; // structure: slats and vents spill anything above this
+    const cl = clamp(liftCoefficient(this.alpha, p), -most, most);
     const cd = dragCoefficient(cl, this.alpha, this.mach, c.brake, p);
     const want = c.brake > 0.5 ? 0.12 : c.burner > 0.5 ? 1.6 : clamp(c.throttle, 0, 1);
     this.spool += (want - this.spool) * (1 - Math.exp(-dt / 0.55));
     const dry = Math.min(1, this.spool) * p.thrustDry;
     const wet = clamp((this.spool - 1) / 0.6, 0, 1) * (p.thrustBurner - p.thrustDry);
-    const thrust = (dry + wet) * Math.pow(rho / 1.225, 0.7);
+    const thrust = this.push * (dry + wet) * Math.pow(rho / 1.225, 0.7);
 
     vhat.copy(this.vel).divideScalar(V);
     liftDir.crossVectors(this.right, vhat);
     if (liftDir.lengthSq() > 1e-6) liftDir.normalize(); else liftDir.copy(this.up);
     force.set(0, -weight, 0)
       .addScaledVector(liftDir, cl * qS)
-      .addScaledVector(vhat, -cd * qS)
+      .addScaledVector(vhat, -Math.min(cd * qS, 9 * weight)) // past the stall, vents and slats keep the structure under 9 g
       .addScaledVector(this.right, -1.3 * this.beta * qS)
       .addScaledVector(this.forward, thrust);
     this.load = (cl * qS) / weight;
@@ -106,7 +108,7 @@ export class Aircraft {
     // --- fly-by-wire
     const authority = clamp(qS / (0.5 * 1.225 * 115 * 115 * p.area), 0.06, 1);
     const gUp = this.up.y;
-    const loadCmd = c.pitch >= 0 ? gUp + c.pitch * (p.gMax - gUp) : gUp - c.pitch * (p.gMin - gUp);
+    const loadCmd = c.pitch >= 0 ? gUp + c.pitch * (p.gMax * this.boost - gUp) : gUp - c.pitch * (p.gMin - gUp);
     const alphaCmd = clamp((loadCmd * weight) / (qS * p.liftSlope), -13 * DEG, p.stallAlpha * 0.95);
     // Rate that holds alpha constant while the velocity vector curves, plus a correction.
     const steady = ((this.load - gUp) * G) / V;
@@ -114,10 +116,10 @@ export class Aircraft {
     const rollCmd = -c.roll * p.rollRate * authority;
     const yawCmd = -c.yaw * p.yawRate * authority - 2.2 * this.beta * authority + (G * this.right.y) / V;
 
-    const lag = (tau) => 1 - Math.exp(-dt / tau);
-    this.rates.x += (pitchCmd - this.rates.x) * lag(0.12);
-    this.rates.y += (yawCmd - this.rates.y) * lag(0.2);
-    this.rates.z += (rollCmd - this.rates.z) * lag(0.13);
+    const lag = (tau) => 1 - Math.exp(-dt / tau), [x, y, z] = this.override ?? [pitchCmd, yawCmd, rollCmd];
+    this.rates.x += (x - this.rates.x) * lag(0.12);
+    this.rates.y += (y - this.rates.y) * lag(0.2);
+    this.rates.z += (z - this.rates.z) * lag(0.13);
 
     const w = this.rates.length();
     if (w > 1e-7) {

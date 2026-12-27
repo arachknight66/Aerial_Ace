@@ -89,7 +89,7 @@ export class WorldPass extends Pass {
           { float end = min(limit, 15000.0), s = end / 14.0, sum = 0.0;
             for (int i = 0; i < 14; i++) { vec3 p = uCam + d * (float(i) + jitter) * s; if (p.y > LO) continue;
               sum += (cloudShade(p) - (1.0 - uCloudShade * 0.62)) * exp(-p.y / 1500.0) * exp(-length(p - uCam) * 5e-5) * s; }
-            shafts = uSunLight * max(sum, 0.0) * 1.1e-4 * (0.12 + min(hg(mu, 0.66), 1.2) * 1.8); }
+            shafts = uSunLight * max(sum, 0.0) * 1.1e-4 * (0.12 + min(hg(mu, 0.66), 0.42) * 1.8); }
 
           float a = (LO - uCam.y) / d.y, b = (HI - uCam.y) / d.y, t0 = min(a, b), t1 = max(a, b);
           if (abs(d.y) < 1e-4) { bool inside = uCam.y > LO && uCam.y < HI; t0 = inside ? 0.0 : 1e9; t1 = 1e9; }
@@ -102,7 +102,7 @@ export class WorldPass extends Pass {
               float ext = s * 0.012, tau = sunlight(p) * 0.012, h = (p.y - LO) / (HI - LO);
               // Light that has scattered n times is dimmer, travels further and forgets its direction: sum three such orders.
               float direct = 0.0, loss = 1.0, gain = 1.0, sharp = 0.76;
-              for (int n = 0; n < 3; n++) { direct += gain * exp(-tau * loss) * mix(hg(mu, sharp), hg(mu, -0.25 * sharp), 0.35) * 12.566; gain *= 0.5; loss *= 0.28; sharp *= 0.45; }
+              for (int n = 0; n < 3; n++) { direct += gain * exp(-tau * loss) * min(mix(hg(mu, sharp), hg(mu, -0.25 * sharp), 0.35) * 12.566, 3.2); gain *= 0.5; loss *= 0.28; sharp *= 0.45; }
               float powder = 1.0 - 0.55 * exp(-s * 6.0) * (1.0 - max(mu, 0.0));
               vec3 S = uSunLight * direct * powder * 0.62 + mix(below, above, smoothstep(0.0, 0.7, h)) * (0.55 + 0.45 * h);
               float e = exp(-ext * dt), w = T * (1.0 - e); L += S * w; mean += t * w; wsum += w; T *= e;

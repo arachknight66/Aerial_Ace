@@ -4,9 +4,21 @@
 
 import { erode, erosionAt } from './erosion.js';
 import { buildTown, roofAt, CELL, SIZE } from './town.js';
+import { MAPS } from './maps.js';
 
-export const CORRIDOR_END = 56000;
-export const AIRFIELD = { s: 26800, x: 0, halfLength: 1500, halfWidth: 620, height: 34 };
+export const TOWN_HALF = (CELL * SIZE) / 2;
+
+// The map in play. These are live bindings: every importer sees the change setMap makes.
+export let MAP, CORRIDOR_END, AIRFIELD, TOWNS;
+
+/** Switch to another map. Cheap by itself; the first height asked for brings the rain, which is not. */
+export function setMap(id) {
+  if (MAP?.id === id) return MAP;
+  if (!MAPS[id]) throw new Error(`no map called ${id}`);
+  MAP = { id, ...MAPS[id] }; CORRIDOR_END = MAP.length; AIRFIELD = MAP.airfield; weathered = false;
+  TOWNS = MAP.towns.map((t) => ({ ...t, x: t.off == null ? t.x : Math.round(valleyCenter(t.s)) + t.off, plan: buildTown(t.seed) }));
+  return MAP;
+}
 
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 export const smoothstep = (a, b, x) => {
@@ -60,21 +72,35 @@ function profile(table, s) {
   return table[table.length - 1][1];
 }
 
-const PEAKS = [[4000, 500], [9000, 1300], [16000, 1900], [21500, 1300], [24000, 900], [30000, 1000], [34000, 2300], [42000, 2300], [47000, 900], [53000, 350]];
-const VALLEY = [[4000, 1500], [9000, 850], [18000, 800], [23500, 2600], [30500, 2600], [34500, 430], [42000, 430], [46500, 2200], [53000, 3000]];
-
 /** Lateral centre of the river valley, i.e. the low-level route. */
 export function valleyCenter(s) {
-  const calm = 1 - 0.85 * smoothstep(21000, 24500, s) * (1 - smoothstep(30000, 33500, s));
-  return (1300 * Math.sin(s / 4300) + 420 * Math.sin(s / 1700 + 1)) * calm;
+  const [a, la, pa, b, lb, pb] = MAP.path, c = MAP.calm;
+  const calm = c ? 1 - 0.85 * smoothstep(c[0], c[1], s) * (1 - smoothstep(c[2], c[3], s)) : 1;
+  return (a * Math.sin(s / la + pa) + b * Math.sin(s / lb + pb)) * calm;
 }
 
-export const valleyWidth = (s) => profile(VALLEY, s);
+export const valleyWidth = (s) => profile(MAP.valley, s);
 
 /** 0 over open sea, 1 inland. */
 export function landAt(x, z) {
-  const s = -z, coast = (noise(x / 1900 + 40, z / 1900) - 0.5) * 2600;
-  return smoothstep(3600, 5400, s + coast) * (1 - smoothstep(50200, 52400, s + coast));
+  if (!MAP.coast) return 1;
+  const s = -z, coast = (noise(x / 1900 + 40, z / 1900) - 0.5) * 2600, c = MAP.coast;
+  return smoothstep(c[0], c[1], s + coast) * (1 - smoothstep(c[2], c[3], s + coast));
+}
+
+/** How much of the open sea's swell reaches a point: 1 offshore, a little inside a fjord, 0 on a lake. */
+export const swellAt = (x, z) => Math.max(1 - landAt(x, z), MAP.swell ?? 0);
+
+/** Hard and soft beds of rock wear at different rates: cliffs, then ledges. */
+function terrace(h, step) {
+  const n = h / step, k = Math.floor(n), f = n - k;
+  return (k + 0.22 * f + 0.78 * smoothstep(0.34, 0.6, f)) * step;
+}
+
+/** Wind-blown sand: long gentle windward slopes and steep lee faces. */
+function dune(x, z) {
+  const bend = noise(x / 900, z / 900) * 5 + noise(x / 260, z / 260) * 0.9, a = (x * 0.8 + z * 0.35) / 330 + bend, f = a - Math.floor(a);
+  return (f < 0.72 ? smoothstep(0, 0.72, f) : 1 - smoothstep(0.72, 1, f)) * noise(x / 700 + 9, z / 700);
 }
 
 /** The land before rain, and how free it is to erode (0 on the river, runway and streets). */
@@ -84,15 +110,21 @@ function form(x, z) {
   if (land <= 0) return -60;
 
   const d = Math.abs(x - valleyCenter(s));
-  const w = profile(VALLEY, s);
+  const w = profile(MAP.valley, s), F = MAP.floor;
   const rise = smoothstep(w * 0.45, w * 1.7 + 350, d);
-  const rough = noise(x / 160, z / 160) * 16 + noise(x / 47 + 9, z / 47) * 5;
-  let floor = 16 + rough + noise(x / 900, z / 900) * 40;
-  const river = 1 - smoothstep(60, 170, d + (noise(x / 300, z / 300) - 0.5) * 70);
-  floor = lerp(floor, -14, river);
+  const rough = (noise(x / 160, z / 160) * 16 + noise(x / 47 + 9, z / 47) * 5) * F.rough;
+  let floor = F.base + rough + noise(x / 900, z / 900) * F.hills;
+  if (MAP.dunes) floor += dune(x, z) * MAP.dunes;
+  if (MAP.islands) floor += smoothstep(0.66, 0.86, noise(x / 760 + 5, z / 760)) * (90 + rough * 5) * smoothstep(260, 620, d);
+  const river = 1 - smoothstep(60 * MAP.river.width, 170 * MAP.river.width, d + (noise(x / 300, z / 300) - 0.5) * 70);
+  floor = lerp(floor, MAP.river.bed, river);
 
   let h = floor;
-  if (rise > 0) h += (ridged(x / 5200 + 3.7, z / 5200 + 1.3) * profile(PEAKS, s) + rough) * rise;
+  if (rise > 0) {
+    let high = ridged(x / 5200 + 3.7 + MAP.shift, z / 5200 + 1.3) * profile(MAP.peaks, s);
+    if (MAP.mesa) high = terrace(high * 1.15, MAP.mesa) * (0.94 + 0.12 * noise(x / 210, z / 210));
+    h += (high + rough - (F.base < 0 ? F.base * 1.3 : 0)) * rise;
+  }
 
   // The enemy airfield sits on a graded plateau.
   const px = Math.abs(x - AIRFIELD.x - 900) - AIRFIELD.halfWidth;
@@ -111,11 +143,11 @@ function form(x, z) {
 }
 let free = 0;
 
-/** Rain on the whole map. Takes a second or two, once; anything asking for a height triggers it. */
+/** Rain on the whole map. Takes a second or two, once per map; anything asking for a height triggers it. */
 export function weather() {
   if (weathered) return;
   weathered = true;
-  erode(form, (x, z) => { form(x, z); return free; });
+  erode(MAP.id, form, (x, z) => { form(x, z); return free; });
 }
 let weathered = false;
 
@@ -124,12 +156,6 @@ export function heightAt(x, z) {
   const h = form(x, z);
   return free > 0 ? h + erosionAt(x, z) : h;
 }
-
-export const TOWN_HALF = (CELL * SIZE) / 2;
-export const TOWNS = [
-  { name: 'Karsk', s: 29800, x: -900, height: 26, seed: 4 },
-  { name: 'Norhavn', s: 48300, x: Math.round(valleyCenter(48300)) + 1250, height: 22, seed: 11 },
-].map((t) => ({ ...t, plan: buildTown(t.seed) }));
 
 /** Whatever a falling aircraft meets first: ground, sea or a roof. */
 export function surfaceAt(x, z) {
@@ -148,3 +174,5 @@ export function lineOfSight(a, b, samples = 14) {
   }
   return true;
 }
+
+setMap('coast');

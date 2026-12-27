@@ -22,10 +22,15 @@ export const MISSILE = {
 };
 
 export const GROUND = {
-  sam: { hp: 40, radius: 15, score: 400, label: 'SAM', range: 5600, floor: 170 },
-  aaa: { hp: 30, radius: 12, score: 200, label: 'AAA', range: 2300 },
+  sam: { hp: 40, radius: 15, score: 400, label: 'SAM', role: 'missile', range: 5600, floor: 170 },
+  aaa: { hp: 30, radius: 12, score: 200, label: 'AAA', role: 'gun', range: 2300 },
   radar: { hp: 45, radius: 17, score: 600, label: 'RADAR' },
   tank: { hp: 35, radius: 20, score: 250, label: 'FUEL' },
   hangar: { hp: 90, radius: 32, score: 350, label: 'HANGAR' },
+  // `lift` puts the centre of a tall target above the ground, where you would aim
+  relay: { hp: 110, radius: 27, lift: 24, score: 900, label: 'RELAY' },
+  dome: { hp: 320, radius: 46, lift: 20, score: 3000, label: 'HALCYON' },
+  ship: { hp: 170, radius: 30, lift: 9, score: 1200, label: 'CORVETTE', role: 'gun', range: 2300 },
+  cruiser: { hp: 380, radius: 48, lift: 14, score: 3000, label: 'OSTRAVA', role: 'missile', range: 6000, floor: 100 },
   parked: { hp: 25, radius: 15, score: 300, label: 'JET' },
 };
