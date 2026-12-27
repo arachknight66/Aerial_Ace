@@ -1,0 +1,17 @@
+{
+  "name": "aerial-ace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Offline fighter jet combat game: fly through enemy territory and win the dogfights.",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test tests/*.test.js"
+  },
+  "devDependencies": {
+    "@fontsource/b612": "6.0.0",
+    "@fontsource/b612-mono": "6.0.0",
+    "esbuild": "0.28.2",
+    "three": "0.188.0"
+  }
+}

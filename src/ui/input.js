@@ -1,0 +1,106 @@
+import { Vector3, Quaternion, Euler } from 'three';
+import { steerToward } from '../sim/autopilot.js';
+
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const fwd = new Vector3(), right = new Vector3(), up = new Vector3(), q = new Quaternion(), e = new Euler();
+const GAME_KEYS = new Set(['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Slash', 'Quote']);
+
+/** Keyboard, mouse and gamepad, reduced to one set of stick commands. */
+export class Input {
+  constructor(canvas, settings) {
+    this.canvas = canvas; this.settings = settings;
+    this.keys = new Set(); this.pressed = new Set(); this.buttons = new Set(); this.padPrev = [];
+    this.look = new Quaternion(); // where the pilot is looking; the jet chases it in mouse mode
+    this.active = false; this.dx = this.dy = 0;
+    addEventListener('keydown', (ev) => {
+      if (!this.active || ev.ctrlKey || ev.metaKey) return;
+      if (GAME_KEYS.has(ev.code)) ev.preventDefault();
+      if (!ev.repeat) this.pressed.add(ev.code);
+      this.keys.add(ev.code);
+    });
+    addEventListener('keyup', (ev) => this.keys.delete(ev.code));
+    addEventListener('blur', () => { this.keys.clear(); this.buttons.clear(); });
+    addEventListener('mousemove', (ev) => {
+      if (!this.locked) return;
+      this.dx += clamp(ev.movementX, -300, 300); this.dy += clamp(ev.movementY, -300, 300);
+    });
+    addEventListener('mousedown', (ev) => {
+      if (!this.active) return;
+      if (!this.locked && this.settings.mouse) { this.lock(); return; }
+      this.buttons.add(ev.button);
+      if (ev.button === 2) this.pressed.add('MouseRight');
+      if (ev.button === 1) { ev.preventDefault(); this.pressed.add('KeyT'); }
+    });
+    addEventListener('mouseup', (ev) => this.buttons.delete(ev.button));
+    addEventListener('contextmenu', (ev) => { if (this.active) ev.preventDefault(); });
+  }
+
+  get locked() { return document.pointerLockElement === this.canvas; }
+  get mouseFlight() { return this.settings.mouse && this.locked; }
+
+  lock() {
+    try { this.canvas.requestPointerLock()?.catch?.(() => {}); } catch { /* keyboard still works */ }
+  }
+
+  reset(quat) { this.look.copy(quat); this.pressed.clear(); this.keys.clear(); this.buttons.clear(); this.dx = this.dy = 0; }
+
+  take(...codes) { return codes.map((c) => this.pressed.delete(c)).some(Boolean); }
+
+  pad() {
+    const pad = [...(navigator.getGamepads?.() ?? [])].find((p) => p?.connected && p.mapping === 'standard');
+    if (!pad) return null;
+    const dead = (v) => (Math.abs(v) < 0.14 ? 0 : Math.sign(v) * ((Math.abs(v) - 0.14) / 0.86) ** 1.4);
+    const down = (i) => pad.buttons[i]?.pressed, hit = (i) => down(i) && !this.padPrev[i];
+    const out = {
+      x: dead(pad.axes[0]), y: dead(pad.axes[1]), burner: pad.buttons[7]?.value > 0.4, brake: pad.buttons[6]?.value > 0.4,
+      yaw: (down(5) ? 1 : 0) - (down(4) ? 1 : 0), gun: down(0), missile: hit(1), flare: hit(2), next: hit(3), view: hit(11), pause: hit(9), track: down(10),
+    };
+    this.padPrev = pad.buttons.map((b) => b.pressed);
+    return out;
+  }
+
+  /** Writes the player's stick and returns this frame's discrete actions. */
+  update(player, dt) {
+    const k = (c) => this.keys.has(c), pad = this.pad(), c = player.controls;
+    const inv = this.settings.invert ? -1 : 1;
+    let pitch = ((k('KeyS') || k('ArrowDown') ? 1 : 0) - (k('KeyW') || k('ArrowUp') ? 1 : 0)) * inv + (pad ? pad.y * inv : 0);
+    let roll = (k('KeyD') || k('ArrowRight') ? 1 : 0) - (k('KeyA') || k('ArrowLeft') ? 1 : 0) + (pad ? pad.x : 0);
+    const yaw = (k('KeyE') ? 1 : 0) - (k('KeyQ') ? 1 : 0) + (pad ? pad.yaw : 0);
+    pitch = clamp(pitch, -1, 1); roll = clamp(roll, -1, 1);
+    const manual = pitch !== 0 || roll !== 0;
+
+    if (this.mouseFlight) {
+      const s = 0.0016 * this.settings.sensitivity;
+      this.look.multiply(q.setFromEuler(e.set(-this.dy * s * inv, -this.dx * s, 0, 'YXZ')));
+      // Ease the horizon level, except when looking nearly straight up or down.
+      right.set(1, 0, 0).applyQuaternion(this.look); up.set(0, 1, 0).applyQuaternion(this.look); fwd.set(0, 0, -1).applyQuaternion(this.look);
+      const steep = 1 - fwd.y ** 4;
+      const tilt = right.y + (up.y < 0 ? Math.sign(right.y || 1) * 0.5 : 0);
+      this.look.multiply(q.setFromAxisAngle(up.set(0, 0, 1), clamp(-tilt * 1.6 * steep * dt, -0.05, 0.05))).normalize();
+      if (manual) this.look.slerp(player.quat, 1 - Math.exp(-dt * 6));
+      steerToward(player, fwd.set(0, 0, -1).applyQuaternion(this.look));
+      if (manual) { c.pitch = pitch; c.roll = roll; }
+      if (yaw) c.yaw = yaw;
+    } else {
+      this.look.slerp(player.quat, 1 - Math.exp(-dt * 8));
+      const ease = (a, b, r) => a + (b - a) * (1 - Math.exp(-dt * r));
+      c.pitch = ease(c.pitch, pitch, 9); c.yaw = ease(c.yaw, yaw, 9);
+      // With hands off and nearly level, the jet finishes levelling itself.
+      const settle = !roll && !pitch && player.up.y > 0.94 ? clamp(player.right.y * 1.5, -0.25, 0.25) : 0;
+      c.roll = ease(c.roll, roll + settle, 12);
+    }
+    this.dx = this.dy = 0;
+    c.burner = k('ShiftLeft') || k('ShiftRight') || pad?.burner ? 1 : 0;
+    c.brake = k('KeyX') || k('KeyZ') || pad?.brake ? 1 : 0;
+
+    return {
+      gun: k('Space') || this.buttons.has(0) && this.locked || pad?.gun,
+      missile: this.take('KeyF', 'MouseRight') || pad?.missile,
+      flare: this.take('KeyR', 'KeyG') || pad?.flare,
+      nextTarget: this.take('KeyT', 'Tab') || pad?.next,
+      view: this.take('KeyV') || pad?.view,
+      track: k('KeyC') || pad?.track, back: k('KeyB'),
+      mouseToggle: this.take('KeyM'), pause: this.take('KeyP', 'Escape') || pad?.pause,
+    };
+  }
+}

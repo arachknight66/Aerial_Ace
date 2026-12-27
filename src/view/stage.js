@@ -1,0 +1,265 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { Environment } from './environment.js';
+import { Particles, Ribbon } from './effects.js';
+import { buildJet, buildMissile, buildGround } from './models.js';
+import { surfaceAt } from '../sim/terrain.js';
+
+const rnd = (a = 1) => (Math.random() - 0.5) * 2 * a;
+const v = new THREE.Vector3(), w = new THREE.Vector3(), q = new THREE.Quaternion(), m4 = new THREE.Matrix4();
+const Z = new THREE.Vector3(0, 0, -1);
+const MAX_TRACERS = 700;
+
+/** Draws a World. Holds no game rules: it only mirrors entities and reacts to events. */
+export class Stage {
+  constructor(canvas, quality) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.82;
+    this.renderer.shadowMap.enabled = true;
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(62, 1, 1, 60000);
+    this.env = new Environment(this.scene, this.renderer, { quality });
+    this.fx = new Particles(this.scene);
+    this.views = new Map(); this.missiles = new Map();
+    this.camQuat = new THREE.Quaternion(); this.shake = 0; this.fov = 62;
+    this.ambient = new THREE.Color();
+
+    const t = new THREE.BoxGeometry(0.22, 0.22, 1);
+    this.tracers = new THREE.InstancedMesh(t, new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }), MAX_TRACERS);
+    this.tracers.frustumCulled = false; this.tracers.count = 0;
+    this.tracers.setColorAt(0, new THREE.Color());
+    this.scene.add(this.tracers);
+
+    this.setQuality(quality);
+    this.resize();
+    addEventListener('resize', () => this.resize());
+  }
+
+  setQuality(quality) {
+    this.quality = quality;
+    this.env.setQuality(quality);
+    this.composer?.dispose();
+    this.composer = null;
+    if (quality !== 'low') {
+      const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: quality === 'high' ? 4 : 2 });
+      this.composer = new EffectComposer(this.renderer, rt);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.32, 0.55, 1.15);
+      this.composer.addPass(this.bloom);
+      this.composer.addPass(new OutputPass());
+    }
+    this.resize();
+  }
+
+  resize() {
+    const cap = { low: 1, medium: 1.25, high: 1.75 }[this.quality] ?? 1;
+    const ratio = Math.min(devicePixelRatio, cap);
+    this.renderer.setPixelRatio(ratio);
+    this.renderer.setSize(innerWidth, innerHeight, false);
+    this.composer?.setPixelRatio(ratio);
+    this.composer?.setSize(innerWidth, innerHeight);
+    this.camera.aspect = innerWidth / innerHeight;
+    this.camera.updateProjectionMatrix();
+  }
+
+  attach(world) {
+    for (const view of this.views.values()) this.removeView(view);
+    for (const x of this.missiles.values()) this.scene.remove(x);
+    this.views.clear(); this.missiles.clear();
+    this.fx.p.forEach((p) => { p.life = 0; });
+    this.world = world;
+    this.camQuat.copy(world.player.quat);
+    world.on((type, e) => this.onEvent(type, e));
+  }
+
+  removeView(view) {
+    this.scene.remove(view.obj);
+    view.ribbons?.forEach((r) => r.dispose());
+  }
+
+  onEvent(type, e) {
+    const fx = this.fx;
+    if (type === 'explosion') {
+      const d = e.pos.distanceTo(this.camera.position);
+      fx.explosion(e.pos, e.size, e.ground, d < 110 && this.world.player.alive);
+      this.shake = Math.max(this.shake, Math.min(1.6, (e.size * 160) / (d + 60)));
+    } else if (type === 'spark') {
+      for (let i = 0; i < 5; i++) fx.add(e.pos, v.copy(e.entity.vel).add(w.set(rnd(40), rnd(40), rnd(40))), { life: 0.25 + Math.random() * 0.2, size: 3, color: [6, 4, 1.6], fire: 1 });
+      fx.add(e.pos, v.copy(e.entity.vel).multiplyScalar(0.6), { life: 0.9, size: 4, grow: 9, color: [0.4, 0.4, 0.4], alpha: 0.5 });
+    } else if (type === 'dust') {
+      fx.add(e.pos, v.set(rnd(4), 12, rnd(4)), { life: 0.9, size: 4, grow: 14, color: [0.42, 0.37, 0.3], alpha: 0.6, drag: 1.5 });
+    } else if (type === 'burning') {
+      if (Math.random() < e.dt * 60) {
+        fx.add(e.entity.pos, v.copy(e.entity.vel).multiplyScalar(0.35), { life: 0.5, size: 8, grow: 12, color: [4, 1.5, 0.4], fire: 1 });
+        fx.add(e.entity.pos, v.set(rnd(4), rnd(4), rnd(4)), { life: 4.5, size: 7, grow: 7, color: [0.05, 0.05, 0.05], alpha: 0.8, rise: 1.5 });
+      }
+    } else if (type === 'hit' && e.entity === this.world.player) {
+      this.shake = Math.max(this.shake, Math.min(1.5, 0.25 + e.amount / 30));
+    }
+  }
+
+  jetView(ac) {
+    let view = this.views.get(ac.id);
+    if (!view) {
+      const obj = buildJet(ac.kind);
+      const flame = obj.userData.flame;
+      view = { obj, flame, ribbons: [new Ribbon(this.scene), new Ribbon(this.scene)], puff: 0 };
+      this.scene.add(obj);
+      this.views.set(ac.id, view);
+    }
+    return view;
+  }
+
+  syncAircraft(ac, dt) {
+    const view = this.jetView(ac), { obj, flame, ribbons } = view;
+    obj.position.copy(ac.pos); obj.quaternion.copy(ac.quat);
+    flame.uniforms.power.value = Math.max(0, (ac.spool - 0.55) / 1.05);
+    flame.uniforms.time.value += dt;
+    const [tx, ty, tz] = obj.userData.wingtip;
+    const strength = Math.min(0.55, Math.max(0, (Math.abs(ac.load) - 4.2) / 7));
+    obj.updateMatrixWorld();
+    ribbons.forEach((r, i) => {
+      v.set(i ? -tx : tx, ty, tz).applyQuaternion(ac.quat).add(ac.pos);
+      r.mesh.visible = obj.visible || ac !== this.world.player;
+      r.update(dt, v, strength, this.camera);
+    });
+    const max = ac.kind === 'ace' ? 230 : ac.kind === 'player' ? 100 : 55;
+    if (ac.alive && ac.hp < max * 0.5) {
+      view.puff += dt * 45;
+      while (view.puff > 1) { view.puff--; this.fx.add(ac.pos, w.copy(ac.vel).multiplyScalar(0.15), { life: 2.4, size: 3, grow: 5, color: [0.09, 0.09, 0.1], alpha: 0.5 }); }
+    }
+  }
+
+  sync(dt) {
+    const world = this.world, live = new Set();
+    for (const ac of [world.player, ...world.enemies]) {
+      if (ac === world.player && !ac.alive) continue;
+      live.add(ac.id);
+      this.syncAircraft(ac, dt);
+    }
+    for (const g of world.ground) {
+      const near = Math.abs(g.pos.z - this.camera.position.z) < 14000;
+      if (!near) continue;
+      live.add(g.id);
+      let view = this.views.get(g.id);
+      if (!view) {
+        const obj = buildGround(g.kind);
+        obj.position.copy(g.pos); obj.position.y -= 1.5;
+        if (g.kind === 'hangar') obj.rotation.y = -Math.PI / 2;
+        if (g.kind === 'parked') obj.rotation.y = 0.5;
+        this.scene.add(obj);
+        view = { obj, puff: 0 };
+        this.views.set(g.id, view);
+      }
+      if (view.obj.userData.spinner && g.alive) view.obj.userData.spinner.rotation.y += dt * 1.6;
+      if (!g.alive) {
+        if (!view.dead) { view.dead = true; view.obj.scale.y = 0.35; view.obj.traverse((o) => { if (o.isMesh) { o.material = o.material.clone(); o.material.color?.setScalar(0.12); } }); }
+        view.puff += dt * 9;
+        while (view.puff > 1) {
+          view.puff--;
+          this.fx.add(v.copy(g.pos).add(w.set(rnd(5), 2, rnd(5))), w.set(3, 16, 2), { life: 7, size: 12, grow: 9, color: [0.05, 0.05, 0.055], alpha: 0.75, drag: 0.15 });
+          this.fx.add(v, w.set(rnd(3), 14, rnd(3)), { life: 0.7, size: 11, color: [3.5, 1.2, 0.3], fire: 1 });
+        }
+      }
+    }
+    for (const [id, view] of this.views) if (!live.has(id)) { this.removeView(view); this.views.delete(id); }
+
+    const seen = new Set();
+    for (const m of world.missiles) {
+      seen.add(m.id);
+      let mesh = this.missiles.get(m.id);
+      if (!mesh) {
+        mesh = buildMissile(); mesh.scale.setScalar(1.6);
+        mesh.userData.last = m.pos.clone();
+        this.missiles.set(m.id, mesh); this.scene.add(mesh);
+      }
+      mesh.position.copy(m.pos); mesh.quaternion.setFromUnitVectors(Z, m.dir);
+      const last = mesh.userData.last, gap = last.distanceTo(m.pos), n = Math.min(30, Math.floor(gap / 9));
+      for (let i = 1; i <= n; i++) {
+        w.lerpVectors(last, m.pos, i / n);
+        const lit = m.age < m.spec.burn;
+        this.fx.add(w, v.set(rnd(1.5), rnd(1.5), rnd(1.5)), { life: lit ? 2.6 : 0.8, size: 2.4, grow: 3.4, color: [0.85, 0.85, 0.87], alpha: lit ? 0.55 : 0.18, drag: 0.3 });
+      }
+      if (n) last.copy(m.pos);
+      if (m.age < m.spec.burn) this.fx.add(v.copy(m.pos).addScaledVector(m.dir, -3), w.copy(m.vel), { life: 0.06, size: 6, color: [7, 4, 1.6], fire: 1 });
+    }
+    for (const [id, mesh] of this.missiles) if (!seen.has(id)) { this.scene.remove(mesh); this.missiles.delete(id); }
+
+    for (const f of world.flares) {
+      this.fx.add(f.pos, w.copy(f.vel), { life: 0.05, size: 2.2 + Math.random() * 1.6, color: [8, 4.2, 1.6], fire: 1 });
+      if (Math.random() < dt * 40) this.fx.add(f.pos, w.set(0, 0, 0), { life: 1.8, size: 1.6, grow: 3.5, color: [0.8, 0.8, 0.8], alpha: 0.4 });
+    }
+
+    let k = 0;
+    const tint = new THREE.Color();
+    for (const s of world.bullets) {
+      if (k >= MAX_TRACERS) break;
+      const d = s.pos.distanceTo(this.camera.position), fat = 1 + d / 260;
+      m4.compose(s.pos, q.setFromUnitVectors(Z, v.copy(s.vel).normalize()), w.set(fat, fat, 16 + d * 0.01));
+      this.tracers.setMatrixAt(k, m4);
+      this.tracers.setColorAt(k++, s.side === 'us' ? tint.setRGB(5, 3.2, 1.1) : tint.setRGB(5.5, 1.1, 0.5));
+    }
+    this.tracers.count = k;
+    this.tracers.instanceMatrix.needsUpdate = true; this.tracers.instanceColor.needsUpdate = true;
+  }
+
+  /** mode: chase | nose | target | back */
+  updateCamera(dt, look, mode) {
+    const p = this.world.player, cam = this.camera;
+    const nose = mode === 'nose';
+    const view = this.views.get(p.id);
+    if (!p.alive) { // orbit the wreck
+      this.deathT = (this.deathT ?? 0) + dt;
+      const a = this.deathT * 0.25;
+      v.set(Math.sin(a) * 160, 70, Math.cos(a) * 160).add(p.pos);
+      v.y = Math.max(v.y, surfaceAt(v.x, v.z) + 25);
+      cam.position.lerp(v, 1 - Math.exp(-dt * 2)); cam.lookAt(p.pos);
+      return;
+    }
+    this.deathT = 0;
+    if (mode === 'menu') { // a slow three-quarter view, with the jet right of the text
+      cam.fov = 42; cam.setViewOffset(innerWidth, innerHeight, -innerWidth * (innerWidth > 800 ? 0.17 : 0), 0, innerWidth, innerHeight);
+      cam.position.copy(v.set(0, 2, 34).applyQuaternion(look).add(p.pos)); cam.quaternion.copy(look);
+      cam.updateProjectionMatrix();
+      return;
+    }
+    if (cam.view?.enabled) cam.clearViewOffset();
+    this.camQuat.slerp(look, 1 - Math.exp(-dt * (nose ? 30 : 11)));
+    q.copy(this.camQuat);
+    if (mode === 'target' && p.target) {
+      m4.lookAt(p.pos, p.target.pos, w.set(0, 1, 0)); q.setFromRotationMatrix(m4);
+      this.camQuat.copy(q);
+    }
+    if (mode === 'back') q.multiply(new THREE.Quaternion().setFromAxisAngle(w.set(0, 1, 0), Math.PI));
+    if (view) view.obj.visible = !nose;
+    if (nose) v.set(0, 1.4, -9).applyQuaternion(p.quat).add(p.pos);
+    else {
+      const pull = 28 + Math.min(6, Math.max(0, (p.spool - 0.9) * 7));
+      v.set(0, 7.4, pull).applyQuaternion(q).add(p.pos);
+      v.y = Math.max(v.y, surfaceAt(v.x, v.z) + 4);
+    }
+    this.shake = Math.max(0, this.shake - dt * 1.8);
+    const buffet = Math.min(0.5, Math.max(0, Math.abs(p.load) - 6) * 0.06 + (p.firing ? 0.16 : 0) + (p.stalled ? 0.35 : 0));
+    const k = (this.shake + buffet) * (nose ? 0.15 : 0.45);
+    cam.position.copy(v).add(w.set(rnd(k), rnd(k), rnd(k)));
+    cam.quaternion.copy(q);
+    const fov = 60 + Math.min(12, Math.max(0, (p.speed - 220) * 0.045)) + (p.spool > 1.2 ? 3 : 0);
+    this.fov += (fov - this.fov) * (1 - Math.exp(-dt * 3));
+    cam.fov = this.fov; cam.updateProjectionMatrix();
+  }
+
+  render(dt, look, mode, budget) {
+    this.sync(dt);
+    this.updateCamera(dt, look, mode);
+    this.camera.updateMatrixWorld();
+    const s = this.env.sun, f = this.env.fill;
+    this.ambient.setRGB(f.color.r * 0.55 + s.color.r * 0.5, f.color.g * 0.55 + s.color.g * 0.5, f.color.b * 0.55 + s.color.b * 0.5);
+    this.fx.update(dt, this.ambient);
+    this.env.update(dt, this.camera, this.world.player.pos, this.world.mode === 'endless' ? 26000 : this.world.progress, budget);
+    if (this.composer) this.composer.render(dt); else this.renderer.render(this.scene, this.camera);
+  }
+}

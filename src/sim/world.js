@@ -1,0 +1,500 @@
+import { Vector3, Quaternion } from 'three';
+import { Aircraft, G } from './flight.js';
+import { Pilot } from './pilot.js';
+import { leadPoint, closestApproach, proportionalNavigation, MUZZLE } from './ballistics.js';
+import { surfaceAt, lineOfSight, valleyCenter, CORRIDOR_END } from './terrain.js';
+import { DIFFICULTY, PLAYER, GUN, MISSILE, GROUND } from './config.js';
+import { SECTORS, sectorAt } from './mission.js';
+
+const FWD = new Vector3(0, 0, -1), UP = new Vector3(0, 1, 0);
+const a = new Vector3(), b = new Vector3(), rel = new Vector3(), move = new Vector3(), acc = new Vector3();
+let nextId = 1;
+
+/**
+ * The whole game simulation, with no rendering, audio or DOM. It reports what
+ * happened through `emit`, so it runs identically in the browser and in tests.
+ */
+export class World {
+  constructor({ difficulty = 'pilot', mode = 'campaign', sector = 0, rng = Math.random, score = 0, kills = 0 } = {}) {
+    this.diff = DIFFICULTY[difficulty];
+    this.mode = mode; this.rng = rng;
+    this.listeners = [];
+    this.time = 0; this.score = score; this.kills = kills;
+    this.shots = 0; this.hits = 0;
+    this.enemies = []; this.ground = []; this.missiles = []; this.bullets = []; this.flares = [];
+    this.status = 'flying'; // flying | dead | won
+    this.launchCool = 6; this.outside = 0;
+    this.sector = sector; this.sectorTime = 0; this.spawned = new Set(); this.radioSent = new Set();
+    this.wave = 0; this.waveTimer = 3;
+    this.aceDown = false; this.samTimer = 0;
+    this.spawnPlayer();
+    if (mode === 'campaign') for (let i = sector; i < SECTORS.length; i++) this.placeGround(i);
+  }
+
+  on(fn) { this.listeners.push(fn); }
+  emit(type, data = {}) { for (const fn of this.listeners) fn(type, data); }
+
+  get progress() { return -this.player.pos.z; }
+  get livingEnemies() { return this.enemies.filter((e) => e.alive); }
+
+  // ---------------------------------------------------------------- setup
+
+  spawnPlayer() {
+    const s = this.mode === 'endless' ? 27000 : this.sector ? SECTORS[this.sector].start + 150 : -600;
+    const x = valleyCenter(s);
+    const y = Math.max(650, surfaceAt(x, -s) + 500);
+    const p = new Aircraft({ pos: new Vector3(x, y, -s), speed: 270 });
+    Object.assign(p, {
+      id: nextId++, kind: 'player', side: 'us', alive: true, hp: PLAYER.hp, radius: 6,
+      gunAmmo: PLAYER.gunAmmo, missiles: PLAYER.missiles, rails: Array(PLAYER.rails).fill(0),
+      flareCount: PLAYER.flares, flareCool: 0, gunTimer: 0, target: null, lock: 0, sinceHit: 99,
+    });
+    this.player = p;
+  }
+
+  placeGround(index) {
+    for (const g of SECTORS[index].ground) {
+      const spec = GROUND[g.kind];
+      const z = -g.s;
+      this.ground.push({
+        id: nextId++, kind: g.kind, side: 'them', sector: index, alive: true, isGround: true,
+        hp: spec.hp, radius: spec.radius, spec, vel: new Vector3(),
+        pos: new Vector3(g.x, surfaceAt(g.x, z) + 5, z),
+        lock: 0, cool: 2 + this.rng() * 3, burst: 0, gunTimer: 0,
+      });
+    }
+  }
+
+  spawnFighters({ count, ahead, alt, ace = false }) {
+    const p = this.player;
+    a.set(p.vel.x, 0, p.vel.z);
+    if (this.mode === 'campaign') a.set(0, 0, -1); // always from the north
+    else if (a.lengthSq() < 1) a.set(0, 0, -1);
+    a.normalize();
+    for (let i = 0; i < count; i++) {
+      const isAce = ace && i === 0;
+      const x = p.pos.x + a.x * ahead + -a.z * (i - (count - 1) / 2) * 420;
+      const z = p.pos.z + a.z * ahead + a.x * (i - (count - 1) / 2) * 420;
+      const y = Math.max(alt, surfaceAt(x, z) + 450) + i * 60;
+      const quat = new Quaternion().setFromUnitVectors(FWD, b.copy(a).negate());
+      const e = new Aircraft({ pos: new Vector3(x, y, z), quat, speed: 250 });
+      Object.assign(e, {
+        id: nextId++, kind: isAce ? 'ace' : 'fighter', side: 'them', alive: true, dying: 0,
+        name: isAce ? 'VARG' : 'BANDIT', hp: isAce ? 230 : 55, radius: 11, gunTimer: 0,
+      });
+      e.pilot = new Pilot(e, this, { ace: isAce });
+      this.enemies.push(e);
+      this.emit('spawn', { entity: e });
+    }
+  }
+
+  // ---------------------------------------------------------------- weapons
+
+  /** Fires as many rounds as `dt` allows; `spread` widens the cone (radians). */
+  fireGun(ac, dt, spread = GUN.spread) {
+    ac.gunTimer += dt;
+    while (ac.gunTimer >= GUN.interval) {
+      ac.gunTimer -= GUN.interval;
+      a.copy(ac.forward);
+      if (ac.side === 'us') {
+        if (ac.gunAmmo <= 0) return;
+        ac.gunAmmo--; this.shots++;
+        this.assistAim(ac, a);
+      } else if (leadPoint(ac, this.player, b) !== null) {
+        b.sub(ac.pos).normalize();
+        if (b.dot(a) > Math.cos(0.06)) a.copy(b);
+      }
+      a.x += (this.rng() - 0.5) * 2 * spread;
+      a.y += (this.rng() - 0.5) * 2 * spread;
+      a.z += (this.rng() - 0.5) * 2 * spread;
+      a.normalize();
+      this.addBullet(ac.side, b.copy(ac.pos).addScaledVector(ac.forward, 9), a, ac.vel, GUN.damage);
+      this.emit('gun', { entity: ac });
+    }
+  }
+
+  assistAim(ac, dir) {
+    const t = ac.target;
+    if (!t || !t.alive || leadPoint(ac, t, b) === null) return;
+    b.sub(ac.pos).normalize();
+    if (b.dot(dir) > Math.cos(this.diff.aimAssist * Math.PI / 180)) dir.copy(b);
+  }
+
+  addBullet(side, pos, dir, carrierVel, damage) {
+    this.bullets.push({
+      side, damage, life: GUN.life, pos: pos.clone(),
+      vel: dir.clone().multiplyScalar(MUZZLE).add(carrierVel),
+    });
+  }
+
+  launch(from, target, kind) {
+    const spec = MISSILE[kind];
+    const dir = from.isGround ? a.subVectors(target.pos, from.pos).normalize().add(UP).normalize() : a.copy(from.forward);
+    const m = {
+      id: nextId++, kind, spec, side: from.side, target, age: 0, dead: false,
+      pos: from.pos.clone().addScaledVector(from.isGround ? UP : from.up, from.isGround ? 6 : -2.5),
+      vel: from.vel.clone().addScaledVector(dir, 35), dir: dir.clone(),
+    };
+    this.missiles.push(m);
+    if (target === this.player) this.launchCool = this.diff.missileGap;
+    this.emit('launch', { missile: m, from });
+    return m;
+  }
+
+  enemyMayLaunch() {
+    if (this.launchCool > 0) return false;
+    return this.missiles.filter((m) => m.target === this.player && !m.dead).length < this.diff.missilesInFlight;
+  }
+
+  incomingFor(target, range = Infinity) {
+    let best = null, bestD = range;
+    for (const m of this.missiles) {
+      if (m.dead || m.target !== target) continue;
+      const d = m.pos.distanceTo(target.pos);
+      if (d < bestD) { best = m; bestD = d; }
+    }
+    return best;
+  }
+
+  /**
+   * A flare only works if the seeker sees it beside the jet: too far out and the
+   * missile re-acquires, and a jet flying across the seeker's view drops out of
+   * its gate faster than one flying straight away.
+   */
+  dropFlares(ac) {
+    for (let i = 0; i < 6; i++) {
+      this.flares.push({
+        pos: ac.pos.clone(), life: 2.6 + this.rng(),
+        vel: ac.vel.clone().multiplyScalar(0.75).addScaledVector(ac.up, -8 - this.rng() * 26).addScaledVector(ac.right, (i - 2.5) * 13 + (this.rng() - 0.5) * 14).addScaledVector(ac.forward, (this.rng() - 0.5) * 50),
+      });
+    }
+    const decoy = this.flares[this.flares.length - 3];
+    for (const m of this.missiles) {
+      if (m.dead || m.target !== ac) continue;
+      rel.subVectors(m.pos, ac.pos);
+      const range = rel.length();
+      if (range > 2400) continue;
+      const beam = 1 - Math.abs(rel.normalize().dot(a.copy(ac.vel).normalize()));
+      const chance = 0.45 + 0.4 * beam + (range < 1300 ? 0.12 : 0);
+      if (this.rng() < chance) { m.target = decoy; m.decoyed = true; this.emit('decoyed', { missile: m, from: ac }); }
+    }
+    this.emit('flares', { entity: ac });
+  }
+
+  // ---------------------------------------------------------------- damage
+
+  damage(entity, amount, by) {
+    if (!entity.alive) return;
+    if (entity === this.player) {
+      amount *= this.diff.damage;
+      entity.sinceHit = 0;
+    }
+    entity.hp -= amount;
+    this.emit('hit', { entity, amount, by });
+    if (entity.hp <= 0) this.kill(entity, by);
+  }
+
+  kill(entity, by) {
+    entity.alive = false; entity.hp = 0;
+    if (entity === this.player) {
+      this.status = 'dead';
+      this.emit('explosion', { pos: entity.pos.clone(), size: 2 });
+      this.emit('playerDown', { by });
+      return;
+    }
+    if (entity.isGround) {
+      this.emit('explosion', { pos: entity.pos.clone(), size: entity.kind === 'tank' ? 3 : 1.8, ground: true });
+    } else {
+      entity.dying = 1.2 + this.rng() * 2.6;
+      entity.spin = (this.rng() - 0.5) * 2;
+      this.kills++;
+      this.emit('explosion', { pos: entity.pos.clone(), size: 0.9 });
+      if (entity.kind === 'ace') this.aceDown = true;
+    }
+    const base = entity.isGround ? entity.spec.score : entity.kind === 'ace' ? 5000 : 1000;
+    const points = by === 'us' ? Math.round(base * this.diff.score) : 0;
+    this.score += points;
+    this.emit('kill', { entity, points });
+    if (entity.kind === 'ace') this.emit('radio', { who: 'VARG', text: 'So. That is what is left of you.' });
+    if (entity.kind === 'radar') this.emit('radio', { who: 'LANTERN', text: 'Radar is down. Launchers in this sector are blind.' });
+    if (this.player.target === entity) this.cycleTarget(true);
+  }
+
+  // ---------------------------------------------------------------- targeting
+
+  candidates() {
+    const p = this.player;
+    return [...this.enemies, ...this.ground].filter((e) => e.alive && e.pos.distanceTo(p.pos) < (e.isGround ? 5000 : 9000));
+  }
+
+  /** Prefers what is near the nose; `nearest` picks the most pressing fighter instead. */
+  cycleTarget(nearest = false) {
+    const p = this.player;
+    const scored = this.candidates().map((e) => {
+      rel.subVectors(e.pos, p.pos);
+      const range = rel.length();
+      const off = Math.acos(Math.min(1, Math.max(-1, rel.dot(p.forward) / range)));
+      return { e, score: range * (1 + off * 1.6) * (e.isGround ? (nearest ? 5 : 1.6) : 1) };
+    }).sort((m, n) => m.score - n.score);
+    let pick = scored[0]?.e ?? null;
+    if (!nearest && pick === p.target && scored[1]) pick = scored[1].e;
+    if (pick !== p.target) { p.target = pick; p.lock = 0; }
+  }
+
+  // ---------------------------------------------------------------- stepping
+
+  step(dt, input = {}) {
+    this.time += dt; this.sectorTime += dt; this.launchCool -= dt;
+    if (this.player.alive) this.stepPlayer(dt, input);
+    this.stepEnemies(dt);
+    this.stepGround(dt);
+    this.stepMissiles(dt);
+    this.stepBullets(dt);
+    for (const f of this.flares) {
+      f.life -= dt;
+      f.vel.multiplyScalar(1 - 0.9 * dt); f.vel.y -= G * 0.5 * dt;
+      f.pos.addScaledVector(f.vel, dt);
+    }
+    this.flares = this.flares.filter((f) => f.life > 0);
+    if (this.status === 'flying') this.stepMission(dt);
+  }
+
+  stepPlayer(dt, input) {
+    const p = this.player;
+    p.step(dt);
+    p.sinceHit += dt; p.flareCool -= dt;
+    if (p.sinceHit > PLAYER.regenDelay && p.hp < PLAYER.regenCap) p.hp = Math.min(PLAYER.regenCap, p.hp + PLAYER.regenRate * dt);
+    p.rails = p.rails.map((r) => Math.max(0, r - dt));
+
+    if (p.pos.y - surfaceAt(p.pos.x, p.pos.z) < 3) { this.crash = true; p.hp = 0; this.kill(p, 'terrain'); return; }
+
+    if (!p.target || !p.target.alive || p.target.pos.distanceTo(p.pos) > 10000) this.cycleTarget(true);
+    if (input.nextTarget) this.cycleTarget();
+
+    const t = p.target;
+    let inCone = false;
+    if (t) {
+      rel.subVectors(t.pos, p.pos);
+      const range = rel.length();
+      inCone = range < PLAYER.lockRange && rel.dot(p.forward) / range > Math.cos(PLAYER.lockCone);
+    }
+    p.lock = inCone ? Math.min(1, p.lock + dt / PLAYER.lockTime) : Math.max(0, p.lock - dt * 2);
+
+    p.firing = Boolean(input.gun && p.gunAmmo > 0);
+    if (p.firing) this.fireGun(p, dt); else p.gunTimer = 0;
+    if (input.missile) {
+      const rail = p.rails.findIndex((r) => r <= 0);
+      if (p.missiles <= 0 || rail < 0) this.emit('dry');
+      else {
+        p.rails[rail] = PLAYER.railReload; p.missiles--;
+        this.launch(p, p.lock >= 1 ? t : null, 'player');
+      }
+    }
+    if (input.flare && p.flareCool <= 0) {
+      if (p.flareCount > 0) { p.flareCount--; p.flareCool = 1; this.dropFlares(p); } else this.emit('dry');
+    }
+  }
+
+  stepEnemies(dt) {
+    const p = this.player;
+    const pressing = this.livingEnemies
+      .sort((m, n) => m.pos.distanceToSquared(p.pos) - n.pos.distanceToSquared(p.pos))
+      .slice(0, this.diff.attackers);
+    for (const e of this.enemies) if (e.kind === 'ace' && e.alive && !pressing.includes(e)) pressing.push(e);
+
+    for (const e of this.enemies) {
+      if (e.alive) {
+        e.pilot.step(dt, pressing.includes(e));
+        e.step(dt);
+        if (e.pos.y - surfaceAt(e.pos.x, e.pos.z) < 4) { e.hp = 0; this.kill(e, 'terrain'); e.dying = 0.01; }
+        const d = e.pos.distanceTo(p.pos);
+        if (p.alive && d < 13) { this.damage(e, 200, 'us'); this.damage(p, 60, 'collision'); }
+        if (d > 13000 && e.kind !== 'ace') { e.gone = true; e.alive = false; }
+      } else if (!e.gone) {
+        // Shot down: ballistic, tumbling and burning until it hits something.
+        e.dying -= dt;
+        e.controls.pitch = -0.1; e.controls.roll = e.spin; e.controls.burner = 0; e.controls.throttle = 0;
+        e.step(dt);
+        e.vel.y -= 14 * dt;
+        this.emit('burning', { entity: e, dt });
+        const surface = surfaceAt(e.pos.x, e.pos.z);
+        if (e.dying <= 0 || e.pos.y < surface + 4) {
+          e.gone = true;
+          this.emit('explosion', { pos: e.pos.clone(), size: 1.7, ground: e.pos.y < surface + 30 });
+        }
+      }
+    }
+    this.enemies = this.enemies.filter((e) => !e.gone);
+  }
+
+  radarUp(sector) {
+    return !this.ground.some((g) => g.kind === 'radar' && g.sector === sector && !g.alive);
+  }
+
+  stepGround(dt) {
+    const p = this.player;
+    this.samTimer -= dt;
+    const scan = this.samTimer <= 0;
+    if (scan) this.samTimer = 0.2;
+    this.samTracking = false;
+    for (const g of this.ground) {
+      if (!g.alive || !p.alive || (g.kind !== 'sam' && g.kind !== 'aaa')) continue;
+      const range = g.pos.distanceTo(p.pos);
+      g.cool -= dt;
+      if (range > g.spec.range) { g.lock = 0; g.sees = false; continue; }
+      if (scan) {
+        const agl = p.pos.y - surfaceAt(p.pos.x, p.pos.z);
+        a.copy(g.pos); a.y += 8;
+        g.sees = (g.kind === 'aaa' || (agl > g.spec.floor && this.radarUp(g.sector))) && lineOfSight(a, p.pos);
+      }
+      if (g.kind === 'sam') {
+        g.lock = g.sees ? g.lock + dt : Math.max(0, g.lock - dt * 2);
+        if (g.lock > 0.3) this.samTracking = true;
+        if (g.lock > 2.6 && g.cool <= 0 && this.enemyMayLaunch()) {
+          g.lock = 0; g.cool = 9;
+          this.launch(g, p, 'sam');
+        }
+      } else if (g.sees) {
+        if (g.burst <= 0 && g.cool <= 0) { g.burst = 1.3; g.cool = 2.6; }
+        if (g.burst > 0) {
+          g.burst -= dt; g.gunTimer += dt;
+          if (g.gunTimer > 0.11 && leadPoint(g, p, b) !== null) {
+            g.gunTimer = 0;
+            const err = 0.03 * (1.35 - this.diff.skill);
+            a.subVectors(b, g.pos).normalize();
+            a.x += (this.rng() - 0.5) * 2 * err; a.y += (this.rng() - 0.5) * 2 * err; a.z += (this.rng() - 0.5) * 2 * err;
+            b.copy(g.pos); b.y += 4;
+            this.addBullet('them', b, a.normalize(), g.vel, 5);
+            this.bullets[this.bullets.length - 1].life = 2.3;
+            this.emit('gun', { entity: g });
+          }
+        }
+      }
+    }
+  }
+
+  stepMissiles(dt) {
+    for (const m of this.missiles) {
+      const { spec } = m;
+      m.age += dt;
+      const V = Math.max(1, m.vel.length());
+      m.dir.copy(m.vel).divideScalar(V);
+
+      // Seeker: flares burn out, and anything outside the gimbal limit is lost.
+      if (m.target) {
+        rel.subVectors(m.target.pos, m.pos);
+        const gone = m.target.life !== undefined ? m.target.life <= 0 : !m.target.alive;
+        if (gone || (m.age > 0.8 && rel.dot(m.dir) < 0.35 * rel.length())) m.target = null;
+      }
+
+      acc.set(0, 0, 0);
+      if (m.target && m.age > 0.25) {
+        proportionalNavigation(m.pos, m.vel, m.target.pos, m.target.vel, spec.nav, acc);
+        // Pure pursuit helps while the motor is still building speed.
+        rel.subVectors(m.target.pos, m.pos).normalize().addScaledVector(m.dir, -rel.dot(m.dir));
+        if (m.age < 1.6) acc.addScaledVector(rel, V * 1.6);
+        acc.clampLength(0, spec.maxG * G * Math.min(1, V / 420));
+      }
+      const pull = acc.length();
+      acc.addScaledVector(m.dir, (m.age < spec.burn ? spec.thrust : 0) - spec.drag * V * V - pull * 0.12);
+      m.vel.addScaledVector(acc, dt);
+
+      move.copy(m.vel).multiplyScalar(dt);
+      if (m.target) {
+        rel.subVectors(m.pos, m.target.pos);
+        const relMove = a.copy(m.vel).sub(m.target.vel).multiplyScalar(dt);
+        const c = closestApproach(rel, relMove);
+        if (c.dist < spec.fuze) {
+          m.pos.addScaledVector(move, c.t);
+          m.dead = true;
+          this.emit('explosion', { pos: m.pos.clone(), size: 0.7 });
+          if (m.target.hp !== undefined) this.damage(m.target, spec.damage, m.side);
+          continue;
+        }
+      }
+      m.pos.add(move);
+      if (m.age > spec.life) { m.dead = true; this.emit('fizzle', { missile: m }); }
+      else if (m.pos.y < surfaceAt(m.pos.x, m.pos.z)) {
+        m.dead = true;
+        this.emit('explosion', { pos: m.pos.clone(), size: 0.8, ground: true });
+      }
+    }
+    this.missiles = this.missiles.filter((m) => !m.dead);
+  }
+
+  stepBullets(dt) {
+    const p = this.player;
+    const targets = [...this.enemies.filter((e) => e.alive), ...this.ground.filter((g) => g.alive && Math.abs(g.pos.z - p.pos.z) < 4000)];
+    for (const s of this.bullets) {
+      s.life -= dt;
+      s.vel.y -= G * dt;
+      const pool = s.side === 'us' ? targets : p.alive ? [p] : [];
+      for (const t of pool) {
+        rel.subVectors(s.pos, t.pos);
+        if (rel.lengthSq() > 4e4) continue; // more than 200 m away
+        a.copy(s.vel).sub(t.vel).multiplyScalar(dt);
+        if (closestApproach(rel, a).dist < t.radius) {
+          s.life = 0;
+          if (s.side === 'us') this.hits++;
+          this.emit('spark', { pos: s.pos.clone(), entity: t });
+          this.damage(t, s.damage, s.side);
+          break;
+        }
+      }
+      s.pos.addScaledVector(s.vel, dt);
+      if (s.life > 0 && s.pos.y < surfaceAt(s.pos.x, s.pos.z)) { s.life = 0; this.emit('dust', { pos: s.pos.clone() }); }
+    }
+    this.bullets = this.bullets.filter((s) => s.life > 0);
+  }
+
+  // ---------------------------------------------------------------- mission flow
+
+  resupply(full) {
+    const p = this.player;
+    p.hp = full ? PLAYER.hp : Math.min(PLAYER.hp, p.hp + 50);
+    p.gunAmmo = PLAYER.gunAmmo; p.missiles = PLAYER.missiles; p.flareCount = PLAYER.flares;
+    this.emit('resupply');
+  }
+
+  stepMission(dt) {
+    if (this.mode === 'demo') return; // menu backdrop
+    if (this.mode === 'endless') return this.stepEndless(dt);
+    const s = this.progress;
+    const now = Math.max(this.sector, sectorAt(s));
+    if (now !== this.sector) {
+      this.sector = now; this.sectorTime = 0; this.radioSent.clear();
+      this.score += Math.round(500 * this.diff.score);
+      this.resupply(true);
+      this.emit('sector', { index: now, sector: SECTORS[now] });
+    }
+    const sector = SECTORS[this.sector];
+    sector.radio.forEach(([t, who, text], i) => {
+      if (this.sectorTime > t && !this.radioSent.has(i)) { this.radioSent.add(i); this.emit('radio', { who, text }); }
+    });
+    sector.fighters.forEach((wave, i) => {
+      const key = `${this.sector}:${i}`;
+      if (s > wave.at && !this.spawned.has(key)) { this.spawned.add(key); this.spawnFighters(wave); }
+    });
+
+    const lateral = Math.abs(this.player.pos.x - valleyCenter(s));
+    const strayed = lateral > 9000 || s < -4000 || (s > CORRIDOR_END + 1500 && !this.aceDown) || this.player.pos.y > 9500;
+    this.outside = strayed ? this.outside + dt : 0;
+    if (this.outside > 20) { this.outside = 0; this.player.hp = 0; this.kill(this.player, 'strayed'); }
+
+    if (s > CORRIDOR_END && this.aceDown) {
+      this.status = 'won';
+      this.score += Math.round(2500 * this.diff.score);
+      this.emit('won');
+    }
+  }
+
+  stepEndless(dt) {
+    if (this.livingEnemies.length) return;
+    this.waveTimer -= dt;
+    if (this.waveTimer > 0) return;
+    this.wave++; this.waveTimer = 4;
+    if (this.wave > 1) this.resupply(false);
+    this.emit('wave', { wave: this.wave });
+    this.spawnFighters({ count: Math.min(6, 1 + Math.ceil(this.wave / 1.5)), ahead: 5000, alt: 1300, ace: this.wave % 5 === 0 });
+  }
+}

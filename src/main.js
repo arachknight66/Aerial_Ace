@@ -1,0 +1,275 @@
+import { Quaternion, Vector3 } from 'three';
+import { World } from './sim/world.js';
+import { SECTORS } from './sim/mission.js';
+import { DIFFICULTY } from './sim/config.js';
+import { heightAt, surfaceAt, valleyCenter, CORRIDOR_END } from './sim/terrain.js';
+import { steerToward } from './sim/autopilot.js';
+import { Stage } from './view/stage.js';
+import { Input } from './ui/input.js';
+import { Sound } from './ui/audio.js';
+import { Hud } from './ui/hud.js';
+
+// ------------------------------------------------------------------ saved settings
+
+const KEY = 'aerial-ace';
+const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY)) ?? {}; } catch { return {}; } })();
+const settings = { difficulty: 'pilot', mouse: true, invert: false, sensitivity: 1, volume: 0.7, quality: 'high', reached: 0, best: 0, bestWave: 0, ...saved };
+if (!DIFFICULTY[settings.difficulty]) settings.difficulty = 'pilot';
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(settings)); } catch { /* private window: play on */ } };
+
+// ------------------------------------------------------------------ tiny DOM helper
+
+const ui = document.getElementById('ui');
+function el(tag, props = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) n.setAttribute(k, v === true ? '' : v);
+  }
+  n.append(...kids.flat().filter((x) => x != null && x !== false));
+  return n;
+}
+const act = (label, onclick, main) => el('button', { class: main ? 'act main' : 'act', onclick }, label);
+function show(...nodes) { ui.replaceChildren(...nodes); ui.querySelector('.main')?.focus({ preventScroll: true }); }
+
+/** The route as an altitude section: the real ridgeline either side of the valley. */
+function routeStrip(current, done = -1) {
+  const W = 1100, H = 130, n = 220, pts = [];
+  for (let i = 0; i <= n; i++) {
+    const s = (i / n) * CORRIDOR_END;
+    let top = 0;
+    for (const off of [-2600, -1700, 1700, 2600]) top = Math.max(top, heightAt(valleyCenter(s) + off, -s));
+    pts.push([(i / n) * W, H - 26 - (top / 1700) * 92]);
+  }
+  const path = (upTo) => { const p = pts.filter(([x]) => x <= upTo + 0.1); return `M0 ${H - 26}L${p.map((q) => q.map((v) => v.toFixed(1)).join(' ')).join('L')}L${p[p.length - 1][0]} ${H - 26}Z`; };
+  const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Terrain along the 56 kilometre route');
+  const add = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text) e.textContent = text; svg.append(e); };
+  if (done > 0) add('path', { d: path((done / CORRIDOR_END) * W), class: 'done' });
+  add('path', { d: path(W), class: 'land' });
+  SECTORS.forEach((s, i) => {
+    const x = (s.start / CORRIDOR_END) * W;
+    add('line', { x1: x, x2: x, y1: H - 26, y2: H - 18, stroke: '#ffc46b', 'stroke-width': 2 });
+    add('text', { x: x + 1, y: H - 3, class: i === current ? 'now' : '' }, s.name);
+  });
+  return el('div', { class: 'route' }, svg);
+}
+
+// ------------------------------------------------------------------ game state
+
+const canvas = document.getElementById('view');
+let stage;
+try { stage = new Stage(canvas, settings.quality); } catch (err) {
+  show(el('div', { class: 'screen full' }, el('div', {}, el('h2', {}, 'This browser cannot draw 3D'), el('p', { class: 'lede' }, 'Aerial Ace needs WebGL 2. Turn on hardware acceleration in your browser settings, or open this file in a current Firefox, Chrome or Edge.'))));
+  throw err;
+}
+const hud = new Hud(document.getElementById('hud'));
+const input = new Input(canvas, settings);
+const sound = new Sound(settings);
+const alerts = { missile: false, missileRange: 0, pullUp: false, tracking: false };
+let lastBlow = null, checkpoint = { sector: 0, score: 0, kills: 0 };
+let world, state = 'loading', view = 'chase', endTimer = 0;
+const menuLook = new Quaternion();
+
+function begin(options, asDemo = false) {
+  world = new World(options);
+  stage.attach(world);
+  hud.reset();
+  input.reset(world.player.quat);
+  world.on((type, e) => {
+    if (state !== 'playing') return;
+    sound.event(type, e, world); hud.event(type, e, world);
+    if (type === 'playerDown') lastBlow = e.by;
+    if (type === 'sector') { settings.reached = Math.max(settings.reached, e.index); save(); checkpoint = { sector: e.index, score: world.score, kills: world.kills }; }
+  });
+  world.player.invulnerable = asDemo;
+}
+
+async function loading(title) {
+  state = 'loading'; input.active = false;
+  const bar = el('i');
+  show(el('div', { class: 'screen full' }, el('div', {}, el('h2', {}, title), el('div', { class: 'bar' }, bar)), el('span')));
+  await stage.env.preload(world.player.pos, (f) => { bar.style.width = `${f * 100}%`; });
+}
+
+async function play(options) {
+  sound.start(); sound.quiet(true);
+  if (settings.mouse) input.lock(); // must happen inside the click
+  checkpoint = { sector: options.sector ?? 0, score: options.score ?? 0, kills: options.kills ?? 0 };
+  begin({ difficulty: settings.difficulty, ...options });
+  await loading(options.mode === 'endless' ? 'Open Skies' : SECTORS[options.sector ?? 0].name);
+  show(); state = 'playing'; input.active = true; endTimer = 0; sound.quiet(false);
+  const s = SECTORS[world.sector];
+  if (world.mode === 'campaign') hud.announce(s.name, s.brief);
+}
+
+function pause() {
+  if (state !== 'playing') return;
+  state = 'paused'; input.active = false; sound.quiet(true);
+  document.exitPointerLock?.();
+  show(el('div', { class: 'screen full' },
+    el('div', {}, el('h2', {}, 'Paused'), controls()),
+    el('div', { class: 'menu' }, act('Resume', resume, true), act('Restart from checkpoint', retry), act('Settings', () => options(pauseAgain)), act('Quit to menu', menu))));
+}
+const pauseAgain = () => { state = 'playing'; pause(); };
+
+function resume() {
+  show(); state = 'playing'; input.active = true; input.keys.clear(); input.buttons.clear(); input.pressed.clear(); sound.quiet(false);
+  if (settings.mouse) input.lock();
+}
+
+const retry = () => play(world.mode === 'endless' ? { mode: 'endless' } : { ...checkpoint });
+
+function stats() {
+  const acc = world.shots ? `${Math.round((world.hits / world.shots) * 100)}%` : 'none fired';
+  const row = (k, v) => [el('dt', {}, k), el('dd', {}, v)];
+  return el('dl', { class: 'stats' }, row('Score', String(world.score)), row('Fighters shot down', String(world.kills)), row('Gun accuracy', acc),
+    world.mode === 'endless' ? row('Wave', String(world.wave)) : row('Distance', `${Math.max(0, world.progress / 1000).toFixed(1)} km`));
+}
+
+function finish(won) {
+  state = 'over'; input.active = false; sound.quiet(true);
+  document.exitPointerLock?.();
+  const endless = world.mode === 'endless', key = endless ? 'bestWave' : 'best', value = endless ? world.wave : world.score;
+  const record = value > settings[key];
+  if (record) settings[key] = value;
+  save();
+  const why = { terrain: 'You flew into the ground.', collision: 'You collided with an enemy jet.', strayed: 'You left the mission area and were lost.' }[lastBlow] ?? 'You were shot down.';
+  show(el('div', { class: 'screen full' },
+    el('div', {}, el('h2', {}, won ? 'Feet wet. You made it.' : endless ? `Down on wave ${world.wave}` : `Down in ${SECTORS[world.sector].name}`),
+      el('p', { class: 'lede' }, won ? 'Fifty-six kilometres of defended airspace, and Varg is somewhere behind you on the hillside.' : why), stats(),
+      record && el('p', { class: 'lede' }, 'That is a new best.')),
+    !endless && routeStrip(world.sector, Math.min(CORRIDOR_END, world.progress)),
+    el('div', { class: 'menu' }, won ? act('Fly it again', () => play({ sector: 0 }), true) : act(endless ? 'Try again' : 'Retry from checkpoint', retry, true), act('Quit to menu', menu))));
+}
+
+// ------------------------------------------------------------------ screens
+
+const KEYS = [
+  ['Mouse', 'Point where you want to fly'], ['W S  A D', 'Pitch and roll by hand (arrows too)'], ['Q E', 'Rudder'], ['Shift', 'Afterburner'], ['X', 'Air brake'],
+  ['Left click, Space', 'Cannon'], ['Right click, F', 'Missile, once locked'], ['R', 'Flares'], ['T, Tab', 'Next target'], ['C', 'Hold to watch the target'], ['V', 'Chase or nose view'], ['B', 'Hold to look back'], ['M', 'Mouse or keyboard flight'], ['P, Esc', 'Pause'],
+];
+const controls = () => el('dl', { class: 'keys lede', style: 'max-width:none' }, KEYS.map(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
+
+function choice(label, key, values, after) {
+  const set = el('fieldset', { class: 'pick' }, el('legend', {}, label));
+  for (const [id, name] of values) {
+    set.append(el('button', { type: 'button', 'aria-pressed': String(settings[key] === id), onclick: (ev) => {
+      settings[key] = id; save(); after?.();
+      set.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b === ev.currentTarget)));
+    } }, name));
+  }
+  return set;
+}
+
+function options(back) {
+  const range = (label, key, min, max, after) => el('label', { class: 'row' }, label, el('input', { type: 'range', min, max, step: 0.05, value: settings[key], oninput: (e) => { settings[key] = Number(e.target.value); save(); after?.(); } }));
+  const check = (label, key) => el('label', { class: 'row' }, label, el('input', { type: 'checkbox', checked: settings[key], onchange: (e) => { settings[key] = e.target.checked; save(); } }));
+  show(el('div', { class: 'screen full' },
+    el('div', {}, el('h2', {}, 'Settings'), el('div', { class: 'lede' },
+      choice('Graphics', 'quality', [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], () => stage.setQuality(settings.quality)),
+      range('Volume', 'volume', 0, 1, () => sound.setVolume()), range('Mouse sensitivity', 'sensitivity', 0.3, 2.5),
+      check('Fly with the mouse', 'mouse'), check('Invert pitch', 'invert')),
+    el('p', { class: 'note' }, 'If the game stutters, choose Medium or Low graphics. A gamepad works too: left stick flies, triggers are throttle and brake.')),
+    el('div', { class: 'menu' }, act('Back', back, true))));
+}
+
+function help() {
+  show(el('div', { class: 'screen full' },
+    el('div', { class: 'cols' }, el('div', {}, el('h2', {}, 'Controls'), controls()),
+      el('div', { style: 'max-width:46ch' }, el('h2', {}, 'Staying alive'),
+        el('p', { class: 'lede' }, 'Turning costs energy. E on the right of the display is your height plus the height your speed could buy; the arrow under it shows whether this turn is spending it. Win by having more left than they do.'),
+        el('p', { class: 'lede' }, 'Put the crosshair on the small lead circle, not on the jet. Rounds take a second to arrive, and it marks where they will meet.'),
+        el('p', { class: 'lede' }, 'Missiles steer by the rotation of their line of sight to you. Turn across their path so that angle keeps changing, then drop flares when they are within 2 km.'),
+        el('p', { class: 'lede' }, 'Launchers need to see you. Below the ridgeline, they cannot.'))),
+    el('div', { class: 'menu' }, act('Back', menu, true))));
+}
+
+function menu() {
+  const wasMenu = state === 'menu';
+  state = 'menu'; input.active = false; sound.quiet(true);
+  if (!wasMenu || !world.player.invulnerable) begin({ mode: 'demo' }, true);
+  const go = settings.reached > 0;
+  show(el('div', { class: 'screen' },
+    el('div', {}, el('h1', {}, 'Aerial', el('br'), 'Ace'), el('p', { class: 'lede' }, 'One jet, 56 kilometres of enemy airspace, and the best pilot they have waiting at the far end.')),
+    el('div', { class: 'menu' },
+      choice('Difficulty', 'difficulty', Object.entries(DIFFICULTY).map(([id, d]) => [id, d.name])),
+      go && act(`Continue from ${SECTORS[settings.reached].name}`, () => play({ sector: settings.reached }), true),
+      act(go ? 'Start from the coast' : 'Fly the mission', () => play({ sector: 0 }), !go),
+      act('Open Skies: endless dogfight', () => play({ mode: 'endless' })), act('Controls and tactics', help), act('Settings', () => options(menu)),
+      (settings.best > 0 || settings.bestWave > 0) && el('p', { class: 'note' }, [settings.best > 0 && `Best mission score ${settings.best}`, settings.bestWave > 0 && `Best wave ${settings.bestWave}`].filter(Boolean).join('. '))),
+    routeStrip(go ? settings.reached : 0)));
+}
+
+// ------------------------------------------------------------------ main loop
+
+const goal = new Vector3();
+
+function demoFlight(dt) { // the menu backdrop cruises the coast on autopilot
+  const p = world.player, s = world.progress + 1800, x = valleyCenter(s);
+  goal.set(x, Math.max(520, surfaceAt(x, -s) + 380), -s).sub(p.pos).normalize();
+  steerToward(p, goal, { aggression: 0.35 });
+  world.step(dt);
+  if (world.progress > 20000) begin({ mode: 'demo' }, true);
+  const t = performance.now() / 9000;
+  menuLook.setFromAxisAngle(goal.set(0, 1, 0), Math.PI * 0.82 + Math.sin(t) * 0.35).multiply(new Quaternion().setFromAxisAngle(goal.set(1, 0, 0), -0.08));
+}
+
+function updateAlerts() {
+  const p = world.player, m = world.incomingFor(p, 5000);
+  alerts.missile = Boolean(m); alerts.missileRange = m ? m.pos.distanceTo(p.pos) : 0;
+  alerts.tracking = Boolean(world.samTracking);
+  alerts.pullUp = false;
+  for (const t of [1, 1.9, 2.8]) if (p.pos.y + p.vel.y * t < surfaceAt(p.pos.x + p.vel.x * t, p.pos.z + p.vel.z * t) + 8) alerts.pullUp = true;
+}
+
+function advance(dt) {
+  const steps = Math.max(1, Math.ceil(dt * 90)), h = dt / steps;
+  if (state === 'menu') { for (let i = 0; i < steps; i++) demoFlight(h); return; }
+  const p = world.player;
+  let cmd = {};
+  if (p.alive) {
+    cmd = input.update(p, dt);
+    if (cmd.pause) { pause(); return; }
+    if (cmd.view) view = view === 'chase' ? 'nose' : 'chase';
+    if (cmd.mouseToggle) { settings.mouse = !settings.mouse; save(); if (settings.mouse) input.lock(); else document.exitPointerLock?.(); hud.announce(settings.mouse ? 'Mouse flight' : 'Keyboard flight', settings.mouse ? 'The jet follows your aim. Click if the pointer is free.' : 'W and S pitch, A and D roll.'); }
+  }
+  const mode = cmd.back ? 'back' : cmd.track ? 'target' : view;
+  for (let i = 0; i < steps; i++) {
+    world.step(h, cmd);
+    cmd = { gun: cmd.gun }; // one-shot actions apply to the first substep only
+  }
+  updateAlerts();
+  sound.update(dt, world, alerts);
+  if (world.status !== 'flying') { endTimer += dt; if (endTimer > (world.status === 'won' ? 1.5 : 3)) finish(world.status === 'won'); }
+  return mode;
+}
+
+let last = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000)); last = now;
+  if (state === 'loading' || !world) return;
+  if (state === 'paused' || state === 'over') return;
+  const mode = advance(dt);
+  if (state === 'menu') stage.render(dt, menuLook, 'menu', 6);
+  else { stage.render(dt, input.look, mode ?? view, 4); hud.draw(dt, world, stage.camera, { alerts, mode, input, paused: state !== 'playing' }); }
+}
+
+document.addEventListener('pointerlockchange', () => { if (!input.locked && state === 'playing' && settings.mouse && world.player.alive) pause(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+
+async function boot() {
+  begin({ mode: 'demo' }, true);
+  document.fonts.load('400 16px "B612 Mono"').catch(() => {});
+  await document.fonts.load('700 40px B612').catch(() => {});
+  await loading('Aerial Ace');
+  menu();
+  requestAnimationFrame(frame);
+}
+boot();
+
+// Opened with #test, the page hands its internals to the browser smoke test.
+if (location.hash === '#test') {
+  window.aerialAce = { stage, hud, input, settings, alerts, play, menu, advance, steerToward, get world() { return world; }, get state() { return state; }, get view() { return view; }, set view(v) { view = v; } };
+}
