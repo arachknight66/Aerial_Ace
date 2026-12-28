@@ -1,1 +1,122 @@
-# Aerial_Ace
+# Aerial Ace
+
+A fighter jet combat game that runs entirely offline. Eleven pilots flew into Directorate
+airspace and were met every time by a fighter already waiting. Something was solving for them.
+You are the twelfth: six missions over four maps, against the machine that predicts you and
+Varg, the pilot who never needed it.
+
+![Dogfight in the gorge](docs/dogfight.jpg)
+
+## Play
+
+The desktop version runs on 64-bit Linux and Windows, with no install and no network.
+Build both downloads with `npm install && npm run package`, then:
+
+- **Linux:** unpack `release/aerial-ace-linux-x64.tar.gz` and run `./aerial-ace` inside the folder.
+- **Windows:** unzip `release/aerial-ace-windows-x64.zip` and open `Aerial Ace.exe`. It is not
+  code-signed, so SmartScreen may ask you to confirm the first time.
+
+It starts full screen; F11 switches to a window. The same game is also a single web page,
+[`dist/aerial-ace.html`](dist/aerial-ace.html), for any browser with WebGL 2.
+
+| Input | Simple controls (default) |
+| --- | --- |
+| Mouse, arrows or A D | Point where you want to fly |
+| Left click or F | Cannon |
+| Right click or E | Missile, once locked |
+| Space | Flares |
+| W or Shift / S | Afterburner / air brake |
+| T or Tab | Next target (picked for you otherwise) |
+| C (hold) / B (hold) / V | Watch target / look back / change view |
+| P or Esc | Pause |
+
+**Manoeuvres.** Hold Q (Z in Expert) and tap W A S D, or tap a gamepad's directional pad. Steer to take over.
+
+| Taps | Manoeuvre | Taps | Manoeuvre |
+| --- | --- | --- | --- |
+| S S | Loop | W W | Cobra |
+| S W | Immelmann | S S W | Kulbit |
+| W S | Split S | S A or S D | J-turn |
+| A A or D D | Barrel roll | A S or D S | Break turn with flares |
+
+![A cobra over the Tamarisk Basin](docs/cobra.jpg)
+
+**Water.** Dive at the sea and the jet flares out a few metres above it. Turn there, and the low wing cuts the
+surface: it throws up a sheet of spray and leaves a foaming wake. A steep dive in Expert still ends badly.
+
+![A wing cutting the sea off the coast](docs/spray.jpg)
+
+Let go of the keys and the wings level and the height holds. The jet banks, levels out, chooses targets and avoids the ground by itself. **Settings → Controls →
+Expert** gives you pitch, roll and rudder on W S A D and Q E, and turns most of that help off; the wings still level after half a second without input.
+A standard gamepad works with both. **Open Skies** on the menu is an endless dogfight over any map.
+**Settings → Sun glare** sets how strongly the sun and lens dazzle.
+
+![Skarn Fjord, the Tamarisk Basin, Vardholm and the Karsk Coast](docs/maps.jpg)
+
+## The physics
+
+- **Flight:** lift, induced drag (C<sub>D</sub> = C<sub>D0</sub> + kC<sub>L</sub>²), transonic wave drag, stall,
+  and an exponential atmosphere, integrated with a symplectic step. A fly-by-wire
+  layer turns stick input into a load-factor command within −3.5 to 9 g.
+- **Manoeuvres:** each is a short program for the flight computer. The cobra, kulbit and J-turn use thrust
+  vectoring to turn the nose past the stall, and drag does the rest. The J-turn adds extra thrust to recover.
+- **Control surfaces:** rudders, elevons, flaps, slats and tabs follow second-order, rate-limited hydraulic rams,
+  mixed by a yaw damper and an aileron-rudder interconnect, and travel less as dynamic pressure rises.
+- **Autopilot:** heading and climb errors ask for an acceleration, gravity is added, and the bank puts the lift
+  along that sum. Zero error means wings level at 1 g, so level flight is the attractor of the whole system.
+- **Energy:** the HUD shows specific energy height, E = h + v²/2g, and its rate of change.
+- **Gunnery:** the lead circle solves |r + vt| = ut in the shooter's inertial frame.
+- **Missiles:** proportional navigation, a = N·v<sub>rel</sub> × Ω, where Ω is the
+  line-of-sight rotation rate, with real g and gimbal limits.
+- **Enemy pilots:** each one simulates 11 manoeuvres about three seconds ahead (yo-yos, breaks,
+  scissors, extensions and more), scores them against where you may go, and flies the best. They flank,
+  call for help and dodge missiles, using the same airframe and equations as you.
+- **Land:** 300,000 simulated raindrops carve the mountains, moving soil downhill.
+- **Towns:** wave function collapse lays out streets and blocks from tiles whose edges must match.
+
+## The light
+
+Every image is computed from physical models at run time. There are no texture, model or sound files.
+
+- **Sky:** Rayleigh, Mie and ozone extinction integrated along each view ray. Sunlight, haze, exposure and
+  image-based lighting all come from that one solution, so dawn reddens because the air path is longer.
+- **Ocean:** a 256² inverse FFT of the JONSWAP wind-sea spectrum at three scales, run on the graphics card
+  each frame with ω² = gk. Foam forms where the surface folds (Jacobian near zero), and
+  Beer–Lambert absorption turns deep water blue. Screen-space reflections add the shore and the jets.
+- **Wakes:** a 768 m square of sea around you also carries the wave equation, h″ = c²∇²h, and a foam density.
+  Wings, jet wash, shells and explosions disturb it.
+- **Clouds:** ray-marched through 3D noise with three orders of scattering and temporal accumulation.
+  Their shadows cut crepuscular rays through the haze.
+- **Particles:** 25,600 sparks, embers, dust and spray simulated on the graphics card with drag, buoyancy,
+  divergence-free turbulence and bounces off the terrain.
+- **Buildings:** interior mapping traces each line of sight through a window into a room that has no geometry.
+- **Lens:** ambient occlusion, bloom on emissive light, motion blur from true per-aircraft motion,
+  and an anamorphic lens with horizontal streaks.
+- **Materials, forest, vapour:** generated metalness and roughness maps, trees grown by branching rules, and
+  ray-marched condensation over a hard-pulled wing.
+
+![Over Karsk, a town built by wave function collapse](docs/karsk.jpg)
+
+![Pulling 6 g through the gorge](docs/gorge.jpg)
+
+If the frame rate stays below 45, the game lowers its resolution by itself. **Settings → Graphics → Low**
+removes the forest and these effects, for older graphics chips. If a sortie stays slow even so, the next one
+starts one graphics setting lower.
+
+## Develop
+
+```sh
+npm install
+npm run build        # writes dist/aerial-ace.html
+npm run package      # builds the Linux and Windows downloads into release/
+npm test             # physics, weapons, and a bot that flies the whole campaign
+node tests/smoke.cjs # drives the built game in Chromium offline (needs Playwright)
+```
+
+`src/sim` is the game itself, with no rendering or DOM. `src/view` draws it with
+three.js, `src/ui` handles input, sound and the HUD. Balance is in `src/sim/config.js`,
+the campaign in `src/sim/mission.js`, the maps in `src/sim/maps.js`.
+
+All models, terrain, effects and sounds are generated by code. Bundled third-party
+work: [three.js](https://threejs.org) and [Electron](https://www.electronjs.org) (MIT), and the
+[B612](https://github.com/polarsys/b612) typeface (SIL Open Font License 1.1).
