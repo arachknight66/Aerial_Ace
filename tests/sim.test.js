@@ -263,3 +263,68 @@ test('enemies stay out of the ground while they fight', () => {
   }
   assert.ok(crashes <= 1, `${crashes} flew into terrain`);
 });
+
+// ---------------------------------------------------------------- balance and water
+
+const handlers = {};
+globalThis.addEventListener ??= (type, f) => { (handlers[type] ??= []).push(f); };
+globalThis.document ??= { pointerLockElement: null };
+if (!globalThis.navigator?.getGamepads) Object.defineProperty(globalThis, 'navigator', { value: { getGamepads: () => [] }, configurable: true });
+const { Input } = await import('../src/ui/input.js');
+const { dips } = await import('../src/sim/water.js');
+
+/** Flies the player with real key and mouse events, and records what the jet does. */
+function pilot({ keys = {}, mouse = null, seconds = 12, y = 2500, speed = 260, at = [0, 0], scheme = 'simple' }) {
+  for (const k in handlers) delete handlers[k];
+  const canvas = {}; document.pointerLockElement = mouse ? canvas : null;
+  const input = new Input(canvas, { scheme, mouse: Boolean(mouse), invert: false, sensitivity: 1 }), w = new World({ mode: 'demo' }), p = w.player, log = [];
+  const send = (type, e) => handlers[type].forEach((f) => f({ preventDefault() {}, ...e }));
+  input.active = true; w.enemies.length = 0; p.pos.set(at[0], y, at[1]); p.vel.set(0, 0, -speed); input.reset(p.quat);
+  for (let i = 0; i < seconds * 60 && p.alive; i++) {
+    const t = i / 60;
+    for (const [code, [from, to]] of Object.entries(keys)) { const want = t >= from && t < to; if (want !== input.keys.has(code)) send(want ? 'keydown' : 'keyup', { code }); }
+    if (mouse && t >= 0.5 && t < 0.7) send('mousemove', { movementX: mouse[0] / 12, movementY: mouse[1] / 12 });
+    const cmd = input.update(p, 1 / 60); w.step(1 / 120, cmd); w.step(1 / 120, {});
+    log.push({ t, y: p.pos.y, bank: Math.atan2(-p.right.y, p.up.y) * 57.3, roll: -p.rates.z * 57.3, heading: Math.atan2(p.forward.x, -p.forward.z) * 57.3, wet: p.wet ?? 0 });
+  }
+  return { log, alive: p.alive, player: p };
+}
+const most = (log, f) => Math.max(...log.map(f));
+
+test('letting go of the keys levels the wings and holds height and heading', () => {
+  for (const keys of [{ KeyD: [0, 1] }, { ArrowUp: [0, 1] }, { ArrowDown: [0, 1.2], ArrowLeft: [0, 1.2] }]) {
+    const { log } = pilot({ keys, seconds: 14 }), end = log.filter((q) => q.t > 11);
+    assert.ok(most(end, (q) => Math.abs(q.bank)) < 1.5, 'wings level');
+    assert.ok(most(end, (q) => q.y) - Math.min(...end.map((q) => q.y)) < 2, 'height held');
+    assert.ok(most(end, (q) => q.heading) - Math.min(...end.map((q) => q.heading)) < 0.5, 'heading held');
+  }
+});
+
+test('aiming to one side always banks that way, and settles without rocking', () => {
+  for (const x of [40, -100, 300, -700]) {
+    const { log } = pilot({ mouse: [x, 30], seconds: 14 }), s = Math.sign(x), end = log.filter((q) => q.t > 12);
+    assert.ok(most(log, (q) => -s * q.bank) < 5, `never rolls away from the aim (${x})`);
+    assert.ok(most(end, (q) => Math.abs(q.bank)) < 4 && most(end, (q) => Math.abs(q.roll)) < 3, `steady at the end (${x})`);
+  }
+});
+
+test('expert: hands off, the jet rolls upright by itself', () => {
+  const { log } = pilot({ scheme: 'expert', keys: { KeyD: [0, 0.4] }, seconds: 7 });
+  assert.ok(most(log, (q) => q.bank) > 60); assert.ok(Math.abs(log.at(-1).bank) < 2);
+});
+
+test('simple controls can skim the sea, and a turn there dips a wing without breaking the jet', () => {
+  const { log, alive } = pilot({ y: 120, keys: { ArrowDown: [0, 4], KeyD: [5, 6.5], KeyA: [8, 9.5] }, seconds: 12 });
+  assert.ok(alive, 'survives'); assert.ok(Math.min(...log.filter((q) => q.t > 4).map((q) => q.y)) < 8, 'gets low');
+  const time = log.filter((q) => q.wet > 0).length / 60; assert.ok(time > 0.3, `a wing cuts the water (${time.toFixed(1)} s)`);
+});
+
+test('a wingtip counts as in the water only when it is, and a dive into the sea still kills', () => {
+  const w = new World({ mode: 'demo' }), p = w.player; w.enemies.length = 0; p.pos.set(0, 5, 0);
+  assert.ok(dips(p).every((d) => d.depth < 0));
+  p.quat.setFromAxisAngle(new Vector3(0, 0, 1), -1); p.updateAxes();
+  const [left, right] = dips(p); assert.ok(right.depth > 0 && left.depth < 0);
+  p.quat.setFromAxisAngle(new Vector3(1, 0, 0), -0.9); p.updateAxes(); p.pos.set(0, 300, 0); p.vel.copy(p.forward).multiplyScalar(260);
+  for (let i = 0; i < 240 && p.alive; i++) w.step(1 / 120, {});
+  assert.ok(!p.alive);
+});

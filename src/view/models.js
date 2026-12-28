@@ -45,7 +45,7 @@ function warship(L, big) {
 }
 
 let steelMat, matteMat;
-const steel = () => (steelMat ??= structureMaterial({ metalness: 0.6, roughness: 0.6, scale: 0.05 }));
+const steel = () => (steelMat ??= structureMaterial({ metalness: 0.2, roughness: 0.85, scale: 0.05 }));
 const concreteMat = () => (matteMat ??= structureMaterial());
 
 export function buildGround(kind) {

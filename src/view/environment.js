@@ -4,6 +4,7 @@ import { solveSky } from './sky.js';
 import { buildCities } from './city.js';
 import { surfaces, TRIPLANAR } from './pbr.js';
 import { Ocean } from './ocean.js';
+import { Wake } from './wake.js';
 import { Foliage } from './foliage.js';
 import { LOOKS, HOURS } from './looks.js';
 import { Air } from './air.js';
@@ -111,13 +112,14 @@ function groundMaterial() {
 }
 
 /** Flat paving with joints, stains and rain puddles that mirror the screen; `map` adds paint. */
-function pavingMaterial(options) {
-  return aerialMaterial(new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0, polygonOffset: true, ...options }), {
-    uniforms: { uPave: { value: surfaces().concrete } },
-    common: `uniform sampler2D uPave; vec4 pave; float puddle; ${SSR_FN}`,
+/** Concrete and asphalt. `wet` is how much rain is left on it: airfields are swept dry, towns keep a few dull puddles. */
+function pavingMaterial({ wet = 0.5, ...options } = {}) {
+  return aerialMaterial(new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, polygonOffset: true, ...options }), {
+    uniforms: { uPave: { value: surfaces().concrete }, uWet: { value: wet } },
+    common: `uniform sampler2D uPave; uniform float uWet; vec4 pave; float puddle; ${SSR_FN}`,
     color: `pave = texture2D(uPave, vWorldP.xz / 26.0); puddle = smoothstep(0.62, 0.7, vnoise(vWorldP.xz * 0.031) * 0.62 + vnoise(vWorldP.xz * 0.17) * 0.28 + (1.0 - pave.a) * 0.18);
-      diffuseColor.rgb *= (0.55 + 0.75 * pave.a) * mix(1.0, 0.45, puddle);`,
-    roughness: 'roughnessFactor = mix(roughnessFactor * pave.b, 0.13, puddle);',
+      diffuseColor.rgb *= (0.55 + 0.75 * pave.a) * mix(1.0, mix(0.8, 0.45, uWet), puddle); puddle *= uWet; // dried out, a puddle leaves only a faint stain`,
+    roughness: 'roughnessFactor = mix(max(roughnessFactor * pave.b, 0.85), 0.4, puddle);',
     normal: '{ vec2 b = (pave.xy * 2.0 - 1.0) * 0.6 * (1.0 - puddle); normal = normalize((viewMatrix * vec4(normalize(vec3(b.x, 1.0, b.y)), 0.0)).xyz); }',
     final: `if (puddle > 0.02) { vec3 toEye = cameraPosition - vWorldP; float away = length(toEye); toEye /= away; float graze = 0.02 + 0.98 * pow(1.0 - max(toEye.y, 0.0), 5.0);
       vec4 mirror = reflectScreen(vWorldP + vec3(0.0, 0.2, 0.0), vec3(-toEye.x, max(toEye.y, 0.01), -toEye.z), max(0.8, away * 0.01), 1500.0); gl_FragColor.rgb = mix(gl_FragColor.rgb, mirror.rgb, mirror.a * graze * puddle); }`,
@@ -204,7 +206,7 @@ export class Environment {
     this.place = new THREE.Group(); this.scene.add(this.place);
     if (AIRFIELD.s > 0) this.buildAirfield();
     this.place.userData.walls = buildCities(this.place, pavingMaterial);
-    this.ocean?.reshore(); if (this.foliage) this.foliage.look = look.trees;
+    this.ocean?.reshore(); this.wake?.forget(); if (this.foliage) this.foliage.look = look.trees;
     this.clearTiles(); this.showWater();
   }
 
@@ -221,7 +223,7 @@ export class Environment {
     if (rich) {
       this.richGround ??= groundMaterial();
       this.richGround.envMap = this.envRT?.texture ?? null;
-      this.ocean ??= new Ocean(this.scene, this.renderer);
+      this.ocean ??= new Ocean(this.scene, this.renderer); this.wake ??= new Wake(this.renderer);
       this.foliage ??= new Foliage(this.scene, this.renderer);
       this.foliage.look = this.look.trees;
     }
@@ -253,9 +255,9 @@ export class Environment {
     for (const y of [20, 1968]) for (let x = 6; x < 60; x += 8) c.fillRect(x, y, 4, 60);
     c.fillRect(2, 0, 1.5, 2048); c.fillRect(60.5, 0, 1.5, 2048);
     const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
-    const strip = new THREE.Mesh(new THREE.PlaneGeometry(70, 2600).rotateX(-Math.PI / 2), pavingMaterial({ map: tex, polygonOffsetFactor: -4, polygonOffsetUnits: -40 }));
+    const strip = new THREE.Mesh(new THREE.PlaneGeometry(70, 2600).rotateX(-Math.PI / 2), pavingMaterial({ wet: 0, map: tex, polygonOffsetFactor: -4, polygonOffsetUnits: -40 }));
     strip.position.set(AIRFIELD.x + 900, AIRFIELD.height + 0.6, -AIRFIELD.s);
-    const apron = new THREE.Mesh(new THREE.PlaneGeometry(230, 1300).rotateX(-Math.PI / 2), pavingMaterial({ color: 0x5e5e60, polygonOffsetFactor: -3, polygonOffsetUnits: -30 }));
+    const apron = new THREE.Mesh(new THREE.PlaneGeometry(230, 1300).rotateX(-Math.PI / 2), pavingMaterial({ wet: 0, color: 0x5e5e60, polygonOffsetFactor: -3, polygonOffsetUnits: -30 }));
     apron.position.set(AIRFIELD.x + 900 + 260, AIRFIELD.height + 0.5, -AIRFIELD.s);
     this.place.add(strip, apron);
   }
@@ -401,7 +403,7 @@ export class Environment {
     this.sun.target.position.copy(focus);
     this.sun.position.copy(focus).addScaledVector(shared.uSunDir.value, 60);
     this.water.position.set(Math.round(camera.position.x / 1000) * 1000, 0, Math.round(camera.position.z / 1000) * 1000);
-    if (this.quality !== 'low') { if (!MAP.dry) this.ocean.update(dt, camera); this.foliage.update(dt, camera, this.quality === 'high'); }
+    if (this.quality !== 'low') { if (!MAP.dry) { this.wake.update(dt, camera); this.ocean.update(dt, camera); } this.foliage.update(dt, camera, this.quality === 'high'); }
     this.air.update(dt, camera);
     this.timer = (this.timer ?? 0) - dt;
     if (this.timer <= 0) { this.timer = 0.4; this.refreshTiles(camera.position); }

@@ -1,10 +1,11 @@
 import { Vector3, Quaternion, Euler } from 'three';
-import { steerToward, terrainPush } from '../sim/autopilot.js';
+import { flyToward, terrainPush, headingOf, climbOf } from '../sim/autopilot.js';
+import { overWater } from '../sim/water.js';
 import { MANEUVERS, comboFor } from '../sim/maneuver.js';
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const fwd = new Vector3(), right = new Vector3(), up = new Vector3(), q = new Quaternion(), e = new Euler();
-const LOW_FLYING = { margin: 38, perSecond: 13, ahead: [0.7, 1.5, 2.5], softness: 70 };
+const LOW_FLYING = { margin: 38, perSecond: 13, ahead: [0.7, 1.5, 2.5], softness: 70, sea: { height: 5.2, settle: 1.4 } };
 const GAME_KEYS = new Set(['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Slash', 'Quote']);
 
 const TAPS = { KeyW: 'W', ArrowUp: 'W', KeyS: 'S', ArrowDown: 'S', KeyA: 'A', ArrowLeft: 'A', KeyD: 'D', ArrowRight: 'D' }, PAD_TAPS = { 12: 'W', 13: 'S', 14: 'A', 15: 'D' };
@@ -16,6 +17,7 @@ export class Input {
     this.keys = new Set(); this.pressed = new Set(); this.buttons = new Set(); this.padPrev = [];
     this.look = new Quaternion(); // where the pilot is looking; the jet chases it in mouse mode
     this.active = false; this.dx = this.dy = 0;
+    this.leadX = this.leadY = 0; this.hold = null; this.byKeys = true; this.idle = 0; // simple keys, and seconds with the expert stick let go
     this.combo = { open: false, taps: '', since: 0 }; this.muted = new Set(); this.nudge = 0; this.queued = null;
     addEventListener('keydown', (ev) => {
       if (!this.active || ev.ctrlKey || ev.metaKey) return;
@@ -48,7 +50,7 @@ export class Input {
     try { this.canvas.requestPointerLock()?.catch?.(() => {}); } catch { /* keyboard still works */ }
   }
 
-  reset(quat) { this.look.copy(quat); this.pressed.clear(); this.keys.clear(); this.muted.clear(); this.buttons.clear(); this.dx = this.dy = 0; this.combo.taps = ''; this.combo.open = false; this.queued = null; }
+  reset(quat) { this.look.copy(quat); this.leadX = this.leadY = 0; this.hold = null; this.byKeys = true; this.pressed.clear(); this.keys.clear(); this.muted.clear(); this.buttons.clear(); this.dx = this.dy = 0; this.combo.taps = ''; this.combo.open = false; this.queued = null; }
 
   // ---------------------------------------------------------------- manoeuvre combos
 
@@ -105,7 +107,7 @@ export class Input {
   update(player, dt) {
     this.trickOn = Boolean(player.trick);
     const trick = this.tricks(player, dt), kept = this.trickOn && !trick.stopTrick ? this.look.clone() : null, cmd = this.simple ? this.updateSimple(player, dt) : this.updateExpert(player, dt);
-    if (kept) { this.look.copy(kept); this.byKeys = false; } // the camera stays with the manoeuvre
+    if (kept) { this.look.copy(kept); this.leadX = this.leadY = 0; this.hold = null; this.byKeys = !this.mouseFlight; } // the camera stays with the manoeuvre
     return Object.assign(cmd, trick);
   }
 
@@ -119,22 +121,30 @@ export class Input {
     const x = clamp((k('KeyD', 'ArrowRight') ? 1 : 0) - (k('KeyA', 'ArrowLeft') ? 1 : 0) + (pad?.x ?? 0), -1, 1);
     const y = clamp((k('ArrowUp') ? 1 : 0) - (k('ArrowDown') ? 1 : 0) - (pad?.y ?? 0) * 1, -1, 1) * inv;
     fwd.set(0, 0, -1).applyQuaternion(this.look);
-    let yaw = Math.atan2(-fwd.x, -fwd.z), climb = Math.asin(clamp(fwd.y, -1, 1));
-    if (x || y) {
-      this.byKeys = true;
-      const lead = fwd.angleTo(player.forward) < 0.75 ? 1 : 0.25; // do not run away from a jet still turning
-      yaw -= x * 1.25 * lead * dt; climb += y * 0.95 * lead * dt;
-    } else if (this.byKeys) climb *= Math.exp(-dt * 0.5); // hands off: ease back to level
+    let yaw = -headingOf(fwd), climb = climbOf(fwd);
+    // Keys lead the jet by an angle that grows while held and melts away on release, so a
+    // tap is a small correction, a hold is a hard turn, and letting go rolls out right there.
+    const ease = (a, b) => a + (b - a) * (1 - Math.exp(-dt * (Math.abs(b) > Math.abs(a) ? 2.6 : 7)));
+    this.leadX = ease(this.leadX, x * 0.95); this.leadY = ease(this.leadY, y * 0.6);
+    if (x || y) this.byKeys = true;
+    if (x || Math.abs(this.leadX) > 0.02) yaw = -headingOf(player.forward) - this.leadX; else this.leadX = 0;
+    if (y || Math.abs(this.leadY) > 0.02) { climb = climbOf(player.vel) + this.leadY; this.hold = null; }
+    else if (this.byKeys) { // hands off: ease back to level, then keep that height
+      this.leadY = 0;
+      climb = this.hold === null ? climb * Math.exp(-dt * 0.8) : clamp((this.hold - player.pos.y) / (player.speed * 2.5), -0.12, 0.12);
+      if (this.hold === null && Math.abs(climb) < 0.03 && Math.abs(climbOf(player.vel)) < 0.03) this.hold = player.pos.y;
+    }
     if (this.mouseFlight && (this.dx || this.dy)) {
-      this.byKeys = false;
+      this.byKeys = false; this.hold = null;
       const s = 0.0016 * this.settings.sensitivity;
       yaw -= (this.dx * s) / Math.max(0.35, Math.cos(climb)); climb -= this.dy * s * inv;
     }
     this.dx = this.dy = 0;
-    this.look.setFromEuler(e.set(clamp(climb, -1.35, 1.35), yaw, 0, 'YXZ'));
+    this.look.setFromEuler(e.set(clamp(climb, -1.2, 1.2), yaw, 0, 'YXZ'));
     fwd.set(0, 0, -1).applyQuaternion(this.look);
     this.saving = terrainPush(player, fwd, LOW_FLYING) > 0.25;
-    steerToward(player, fwd);
+    if (this.saving) this.hold = null;
+    flyToward(player, fwd, { path: this.byKeys || (player.pos.y < 60 && overWater(player.pos.x, player.pos.z)) ? 1 : 0 });
     c.burner = k('KeyW', 'ShiftLeft', 'ShiftRight') || pad?.burner ? 1 : 0;
     c.brake = k('KeyS', 'KeyX') || pad?.brake ? 1 : 0;
     return {
@@ -164,15 +174,17 @@ export class Input {
       const tilt = right.y + (up.y < 0 ? Math.sign(right.y || 1) * 0.5 : 0);
       this.look.multiply(q.setFromAxisAngle(up.set(0, 0, 1), clamp(-tilt * 1.6 * steep * dt, -0.05, 0.05))).normalize();
       if (manual) this.look.slerp(player.quat, 1 - Math.exp(-dt * 6));
-      steerToward(player, fwd.set(0, 0, -1).applyQuaternion(this.look));
+      flyToward(player, fwd.set(0, 0, -1).applyQuaternion(this.look));
       if (manual) { c.pitch = pitch; c.roll = roll; }
       if (yaw) c.yaw = yaw;
     } else {
       this.look.slerp(player.quat, 1 - Math.exp(-dt * 8));
       const ease = (a, b, r) => a + (b - a) * (1 - Math.exp(-dt * r));
       c.pitch = ease(c.pitch, pitch, 9); c.yaw = ease(c.yaw, yaw, 9);
-      // With hands off and nearly level, the jet finishes levelling itself.
-      const settle = !roll && !pitch && player.up.y > 0.94 ? clamp(player.right.y * 1.5, -0.25, 0.25) : 0;
+      // Let go for half a second and the jet rolls upright by itself, then holds its path.
+      this.idle = roll || pitch ? 0 : this.idle + dt;
+      const bank = Math.atan2(-player.right.y, player.up.y), help = clamp((this.idle - 0.5) * 2, 0, 1);
+      const settle = Math.abs(player.forward.y) < 0.9 ? clamp(-bank * 0.8, -0.35, 0.35) * help : 0;
       c.roll = ease(c.roll, roll + settle, 12);
     }
     this.dx = this.dy = 0;

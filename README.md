@@ -41,8 +41,13 @@ It starts full screen; F11 switches to a window. The same game is also a single 
 
 ![A cobra over the Tamarisk Basin](docs/cobra.jpg)
 
-The jet banks, levels out, chooses targets and avoids the ground by itself. **Settings → Controls →
-Expert** gives you pitch, roll and rudder on W S A D and Q E, and turns that help off.
+**Water.** Dive at the sea and the jet flares out a few metres above it. Turn there, and the low wing cuts the
+surface: it throws up a sheet of spray and leaves a foaming wake. A steep dive in Expert still ends badly.
+
+![A wing cutting the sea off the coast](docs/spray.jpg)
+
+Let go of the keys and the wings level and the height holds. The jet banks, levels out, chooses targets and avoids the ground by itself. **Settings → Controls →
+Expert** gives you pitch, roll and rudder on W S A D and Q E, and turns most of that help off; the wings still level after half a second without input.
 A standard gamepad works with both. **Open Skies** on the menu is an endless dogfight over any map.
 **Settings → Sun glare** sets how strongly the sun and lens dazzle.
 
@@ -57,6 +62,8 @@ A standard gamepad works with both. **Open Skies** on the menu is an endless dog
   vectoring to turn the nose past the stall, and drag does the rest. The J-turn adds extra thrust to recover.
 - **Control surfaces:** rudders, elevons, flaps, slats and tabs follow second-order, rate-limited hydraulic rams,
   mixed by a yaw damper and an aileron-rudder interconnect, and travel less as dynamic pressure rises.
+- **Autopilot:** heading and climb errors ask for an acceleration, gravity is added, and the bank puts the lift
+  along that sum. Zero error means wings level at 1 g, so level flight is the attractor of the whole system.
 - **Energy:** the HUD shows specific energy height, E = h + v²/2g, and its rate of change.
 - **Gunnery:** the lead circle solves |r + vt| = ut in the shooter's inertial frame.
 - **Missiles:** proportional navigation, a = N·v<sub>rel</sub> × Ω, where Ω is the
@@ -76,9 +83,11 @@ Every image is computed from physical models at run time. There are no texture, 
 - **Ocean:** a 256² inverse FFT of the JONSWAP wind-sea spectrum at three scales, run on the graphics card
   each frame with ω² = gk. Foam forms where the surface folds (Jacobian near zero), and
   Beer–Lambert absorption turns deep water blue. Screen-space reflections add the shore and the jets.
+- **Wakes:** a 768 m square of sea around you also carries the wave equation, h″ = c²∇²h, and a foam density.
+  Wings, jet wash, shells and explosions disturb it.
 - **Clouds:** ray-marched through 3D noise with three orders of scattering and temporal accumulation.
   Their shadows cut crepuscular rays through the haze.
-- **Particles:** 16,384 sparks, embers, dust and spray simulated on the graphics card with drag, buoyancy,
+- **Particles:** 25,600 sparks, embers, dust and spray simulated on the graphics card with drag, buoyancy,
   divergence-free turbulence and bounces off the terrain.
 - **Buildings:** interior mapping traces each line of sight through a window into a room that has no geometry.
 - **Lens:** ambient occlusion, bloom on emissive light, motion blur from true per-aircraft motion,

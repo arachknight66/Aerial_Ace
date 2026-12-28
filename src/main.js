@@ -4,6 +4,7 @@ import { MISSIONS, mapName } from './sim/mission.js';
 import { MANEUVERS } from './sim/maneuver.js';
 import { MAPS } from './sim/maps.js';
 import { DIFFICULTY } from './sim/config.js';
+import { overWater } from './sim/water.js';
 import { heightAt, surfaceAt, valleyCenter, CORRIDOR_END } from './sim/terrain.js';
 import { steerToward } from './sim/autopilot.js';
 import { Stage } from './view/stage.js';
@@ -172,7 +173,7 @@ function finish(won) {
 
 const SIMPLE_KEYS = [
   ['Mouse', 'Point where you want to fly'], ['Left click', 'Shoot'], ['Right click', 'Fire a missile when it says LOCK'], ['Space', 'Drop flares to dodge a missile'],
-  ['W / S', 'Speed up / slow down'], ['Hold Q', 'Manoeuvres: tap W A S D as shown'], ['Esc', 'Pause'], ['No mouse?', 'Arrows steer, F shoots, E fires'],
+  ['W / S', 'Speed up / slow down'], ['Hold Q', 'Manoeuvres: tap W A S D as shown'], ['Over water', 'Fly low and turn: a wing throws spray'], ['Esc', 'Pause'], ['No mouse?', 'Arrows steer, F shoots, E fires'],
 ];
 const KEYS = [
   ['Mouse', 'Point where you want to fly'], ['W S  A D', 'Pitch and roll by hand (arrows too)'], ['Q E', 'Rudder'], ['Shift', 'Afterburner'], ['X', 'Air brake'], ['Hold Z', 'Manoeuvres: tap W A S D as shown'],
@@ -293,7 +294,8 @@ function updateAlerts() {
   alerts.simple = input.simple;
   alerts.tracking = Boolean(world.samTracking);
   alerts.pullUp = false;
-  for (const t of [1, 1.9, 2.8]) if (p.pos.y + p.vel.y * t < surfaceAt(p.pos.x + p.vel.x * t, p.pos.z + p.vel.z * t) + 8) alerts.pullUp = true;
+  const sea = overWater(p.pos.x, p.pos.z) && overWater(p.pos.x + p.vel.x * 2.8, p.pos.z + p.vel.z * 2.8); // skimming the sea is allowed
+  for (const t of sea ? [0.5] : [1, 1.9, 2.8]) if (p.pos.y + p.vel.y * t < surfaceAt(p.pos.x + p.vel.x * t, p.pos.z + p.vel.z * t) + (sea ? 0 : 8)) alerts.pullUp = true;
 }
 
 function advance(dt) {

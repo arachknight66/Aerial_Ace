@@ -20,6 +20,8 @@ export const shared = {
   uLit: { value: 0.28 }, // share of windows with the light on
   // Last frame, for screen-space reflections: colour, with distance in alpha.
   uPast: { value: null }, uPastVP: { value: new THREE.Matrix4() }, uPastOn: { value: 0 },
+  // Wakes and splashes on the sea, from wake.js.
+  uWake: { value: null }, uWakeAt: { value: new THREE.Vector2() }, uWakeOn: { value: 0 },
 };
 
 export const SKY_FN = /* glsl */`

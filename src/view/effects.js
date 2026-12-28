@@ -94,7 +94,7 @@ export class Ribbon {
     g.setIndex(idx);
     this.mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, side: THREE.DoubleSide,
-      vertexShader: 'attribute float alpha; varying float vA; void main(){ vA = alpha * smoothstep(6.0, 28.0, distance(position, cameraPosition)); gl_Position = projectionMatrix * viewMatrix * vec4(position,1.0); }',
+      vertexShader: 'attribute float alpha; varying float vA; void main(){ vA = alpha * smoothstep(20.0, 110.0, distance(position, cameraPosition)); gl_Position = projectionMatrix * viewMatrix * vec4(position,1.0); }',
       fragmentShader: `varying float vA; void main(){ gl_FragColor = vec4(vec3(0.95), vA);
           #include <tonemapping_fragment>
         #include <colorspace_fragment>

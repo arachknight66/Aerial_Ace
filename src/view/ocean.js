@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { heightAt, swellAt, CORRIDOR_END } from '../sim/terrain.js';
 import { shared, SKY_FN, SSR_FN } from './atmosphere.js';
+import { WAKE_FN } from './wake.js';
 
 // A sea synthesised by inverse Fourier transform (Tessendorf's method). Each wave
 // vector k gets a random amplitude from the JONSWAP wind-sea spectrum and turns at
@@ -113,7 +114,7 @@ export class Ocean {
 
     const shore = this.shore = shoreMap(), u = this.uniforms = { ...shared, uShore: { value: shore.t }, uShoreBox: { value: shore.box }, uSizes: { value: new THREE.Vector3(...TILES.map((t) => t.size)) } };
     this.cascades.forEach((c, i) => { u[`uShift${i}`] = { value: c.textures[0] }; u[`uSlope${i}`] = { value: c.textures[1] }; });
-    const head = `uniform sampler2D uShore, uShift0, uShift1, uShift2, uSlope0, uSlope1, uSlope2; uniform vec4 uShoreBox; uniform vec3 uSizes;
+    const head = `${WAKE_FN} uniform sampler2D uShore, uShift0, uShift1, uShift2, uSlope0, uSlope1, uSlope2; uniform vec4 uShoreBox; uniform vec3 uSizes;
       vec2 shore(vec2 p){ vec2 q = vec2(p.x - uShoreBox.x, -p.y - uShoreBox.y) * uShoreBox.zw; vec2 e = step(vec2(0.0), q) * step(q, vec2(1.0)); return mix(vec2(-60.0, 1.0), texture2D(uShore, q).rg, e.x * e.y); }`;
     this.mesh = new THREE.Mesh(this.grid(), new THREE.ShaderMaterial({
       uniforms: u,
@@ -121,12 +122,13 @@ export class Ocean {
         void main(){ vec3 p = (modelMatrix * vec4(position, 1.0)).xyz; vQ = p.xz; vec2 sh = shore(p.xz); float d = distance(p, cameraPosition);
           float amp = sh.y * smoothstep(0.0, 34.0, -sh.x);
           vec3 s = texture2D(uShift0, vQ / uSizes.x).xyz * smoothstep(16000.0, 7000.0, d) + texture2D(uShift1, vQ / uSizes.y).xyz * smoothstep(3500.0, 1200.0, d) + texture2D(uShift2, vQ / uSizes.z).xyz * smoothstep(500.0, 120.0, d);
-          p += s * amp; vLift = s.y * amp; p.y -= smoothstep(9000.0, 30000.0, d) * 4.0; vP = p; gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0); }`,
+          s.y = s.y * amp + wakeAt(vQ).x; s.xz *= amp; p += s; vLift = s.y; p.y -= smoothstep(9000.0, 30000.0, d) * 4.0; vP = p; gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0); }`,
       fragmentShader: `${head} varying vec3 vP; varying vec2 vQ; varying float vLift; ${SKY_FN} ${SSR_FN}
         void main(){ vec3 V = cameraPosition - vP; float dist = length(V); V /= dist;
           vec2 sh = shore(vQ); float open = sh.y * smoothstep(0.0, 34.0, -sh.x), calm = mix(0.05, 1.0, open);
           vec3 a = texture2D(uSlope0, vQ / uSizes.x).xyz, b = texture2D(uSlope1, vQ / uSizes.y).xyz, c = texture2D(uSlope2, vQ / uSizes.z).xyz;
           vec2 slope = a.xy * open + b.xy * calm + c.xy * mix(0.22, 1.0, open);
+          vec4 wake = wakeAt(vQ); if (uWakeOn > 0.5) slope += vec2(wakeAt(vQ + vec2(1.0, 0.0)).x - wakeAt(vQ - vec2(1.0, 0.0)).x, wakeAt(vQ + vec2(0.0, 1.0)).x - wakeAt(vQ - vec2(0.0, 1.0)).x) * 0.5;
           vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
           float NV = max(dot(N, V), 0.02);
           // Slopes too small to resolve still scatter light: fold them into roughness.
@@ -155,6 +157,7 @@ export class Ocean {
           float caps = smoothstep(0.5, 1.0, fold + web * 0.35) * open;
           float surf = sh.y * smoothstep(-9.0, -1.0, sh.x) * smoothstep(0.35, 0.8, web + 0.35 * sin(sh.x * 1.3 + uTime * 0.9));
           float foam = clamp(caps * (0.45 + web * 0.7) + surf * 0.8, 0.0, 1.0) * mix(1.0, 0.45, smoothstep(1500.0, 9000.0, dist));
+          foam = max(foam, smoothstep(0.08, 0.75, wake.z * (0.3 + 1.45 * web)) * 0.95);
           color = mix(color, (uSunLight * max(uSunDir.y, 0.12) + skyLight(vec3(0.0, 1.0, 0.0))) * 0.72, foam);
           color = aerial(color * mix(1.0, cloudShade(vP), 0.7), vP, cameraPosition);
           gl_FragColor = vec4(color, 1.0);

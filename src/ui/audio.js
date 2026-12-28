@@ -27,7 +27,7 @@ export class Sound {
     };
     this.rumble = loop('lowpass', 180, 0.7);
     this.roar = loop('bandpass', 420, 0.6);
-    this.wind = loop('highpass', 1400, 0.4);
+    this.wind = loop('highpass', 1400, 0.4); this.spray = loop('bandpass', 1900, 0.35);
     this.whine = ctx.createOscillator(); this.whine.type = 'triangle'; this.whineGain = ctx.createGain(); this.whineGain.gain.value = 0;
     this.whine.connect(this.whineGain).connect(this.world); this.whine.start();
 
@@ -77,6 +77,7 @@ export class Sound {
       if (e.entity === p) this.burst({ freq: 900, end: 90, dur: 0.3, gain: 0.6 });
       else if (e.by === 'us') this.tone(1250, 0.035, 0.05, 'triangle');
     } else if (type === 'flares') { if (e.entity === p) for (let i = 0; i < 4; i++) this.burst({ freq: 2400, end: 400, dur: 0.18, gain: 0.25, delay: i * 0.07 }); }
+    else if (type === 'skim') this.burst({ freq: 2600, end: 500, dur: 0.45, gain: 0.4, type: 'bandpass' });
     else if (type === 'trick') this.burst({ freq: 500, end: 1900, dur: 0.7, gain: 0.22, type: 'bandpass' });
     else if (type === 'dry' || type === 'nolock' || type === 'refused') this.tone(170, 0.09, 0.08);
     else if (type === 'kill' && e.points) { this.tone(660, 0.09, 0.06, 'triangle'); this.tone(990, 0.16, 0.06, 'triangle', 0.09); }
@@ -91,6 +92,7 @@ export class Sound {
     set(this.rumble.g.gain, on * (0.16 + 0.2 * spool + wet * 0.5)); set(this.rumble.f.frequency, 110 + spool * 130);
     set(this.roar.g.gain, on * (0.05 + 0.08 * spool + wet * 0.35)); set(this.roar.f.frequency, 280 + spool * 380);
     set(this.wind.g.gain, on * Math.min(0.2, v * v * 0.05 + Math.max(0, Math.abs(p.load) - 2) * 0.016));
+    set(this.spray.g.gain, on * Math.min(0.5, (p.wet ?? 0) * 0.45), 0.05);
     set(this.whine.frequency, 900 + spool * 1500); set(this.whineGain.gain, on * 0.007 * Math.min(1, spool));
     this.gunHeat -= dt; this.foeHeat -= dt * 0.2;
     set(this.gun.g.gain, this.gunHeat > 0 ? 1.1 : 0, 0.012); set(this.foeGun.g.gain, Math.max(0, this.foeHeat) * 5, 0.02);

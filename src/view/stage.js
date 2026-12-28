@@ -11,9 +11,11 @@ import { buildJet, buildMissile, prepareJets } from './jets.js';
 import { MotionBlurPass, LensPass } from './lens.js';
 import { Swarm, SPARK, EMBER, SPRAY, DUST } from './swarm.js';
 import { heightAt, surfaceAt } from '../sim/terrain.js';
+import { dips } from '../sim/water.js';
 
 const rnd = (a = 1) => (Math.random() - 0.5) * 2 * a;
 const v = new THREE.Vector3(), w = new THREE.Vector3(), q = new THREE.Quaternion(), m4 = new THREE.Matrix4();
+const from = new THREE.Vector3(), out = new THREE.Vector3(), trail = new THREE.Vector3();
 const Z = new THREE.Vector3(0, 0, -1);
 const MAX_TRACERS = 700;
 
@@ -122,10 +124,12 @@ export class Stage {
       fx.explosion(e.pos, e.size, e.ground, d < 110 && this.world.player.alive);
       this.shake = Math.max(this.shake, Math.min(1.6, (e.size * 160) / (d + 60)));
       if (d < 6000) this.debris(e);
+      if (d < 6000 && e.pos.y < 40 && heightAt(e.pos.x, e.pos.z) < 0) this.splash(e.pos, Math.min(1.4, e.size));
     } else if (type === 'spark') {
       for (let i = 0; i < 5; i++) fx.add(e.pos, v.copy(e.entity.vel).add(w.set(rnd(40), rnd(40), rnd(40))), { life: 0.25 + Math.random() * 0.2, size: 3, color: [6, 4, 1.6], fire: 1 });
       fx.add(e.pos, v.copy(e.entity.vel).multiplyScalar(0.6), { life: 0.9, size: 4, grow: 9, color: [0.4, 0.4, 0.4], alpha: 0.5 });
-    } else if (type === 'dust') {
+    } else if (type === 'dust' && heightAt(e.pos.x, e.pos.z) < 0) this.splash(e.pos, 0.08);
+    else if (type === 'dust') {
       fx.add(e.pos, v.set(rnd(4), 12, rnd(4)), { life: 0.9, size: 4, grow: 14, color: [0.42, 0.37, 0.3], alpha: 0.6, drag: 1.5 });
     } else if (type === 'burning') {
       if (Math.random() < e.dt * 60) {
@@ -145,13 +149,41 @@ export class Stage {
     if (ground) { const sea = heightAt(pos.x, pos.z) < 0; s.emit(sea ? SPRAY : DUST, pos, w.set(0, sea ? 38 : 22, 0), Math.round(320 * n), sea ? 24 : 30, sea ? 4 : 5); }
   }
 
-  /** A jet's pressure field lifts water or dust when it passes very low. */
+  /** A jet's pressure field lifts water or dust when it passes very low, and a wing in the sea throws up a sheet of it. */
   wash(ac, dt) {
-    if (!this.swarm || !this.composer || !ac.alive || ac.pos.distanceTo(this.camera.position) > 2500) return;
+    if (!ac.alive || dt <= 0 || ac.pos.distanceTo(this.camera.position) > 2500) return;
     const low = ac.pos.y - surfaceAt(ac.pos.x, ac.pos.z); if (low > 34) return;
-    const wet = heightAt(ac.pos.x, ac.pos.z) < 0, n = Math.round((1 - low / 34) * 900 * dt + 2);
-    v.copy(ac.pos).addScaledVector(ac.forward, -14); v.y -= low - 0.6;
-    this.swarm.emit(wet ? SPRAY : DUST, v, w.copy(ac.vel).multiplyScalar(0.1).setY(wet ? 13 : 7), n, 9, 2.4);
+    const rich = this.swarm && this.composer, wet = heightAt(ac.pos.x, ac.pos.z) < 0, k = 1 - low / 34, moved = trail.copy(ac.vel).multiplyScalar(dt);
+    if (rich) {
+      v.copy(ac.pos).addScaledVector(ac.forward, -14); v.y -= low - 0.6;
+      this.swarm.emit(wet ? SPRAY : DUST, v, w.copy(ac.vel).multiplyScalar(0.1).setY(wet ? 13 : 7), Math.round(k * 900 * dt + 2), 9, 2.4, moved);
+      if (wet) this.env.wake.mark(from.subVectors(v, moved), v, 4 + low * 0.25, 0.25 * k * k, 0.6 * k * k);
+    }
+    if (low > 16) return;
+    const [tx, ty, tz] = this.jetView(ac).obj.userData.wingtip;
+    for (const { side, pos, depth } of dips(ac, [tx, ty, tz])) {
+      if (depth === null || depth < -1.6) continue; // the pressure under a wing lifts spray just before it touches
+      const bite = Math.min(1, (depth + 1.6) / 2.6), jet = 11 + 21 * bite;
+      v.set(pos.x, 0.3, pos.z).addScaledVector(ac.right, -side * Math.max(0, depth) * 0.4);
+      out.copy(ac.right).multiplyScalar(side).setY(0);
+      if (rich) {
+        w.copy(ac.vel).multiplyScalar(0.76).addScaledVector(out, 7 + 9 * bite).setY(jet);
+        this.swarm.emit(SPRAY, v, w, Math.round((900 + 4200 * bite) * dt), 5 + 6 * bite, 1.7, moved);
+        w.copy(ac.vel).multiplyScalar(0.45).addScaledVector(out, 3).setY(jet * 0.7);
+        this.swarm.emit(SPRAY, v, w, Math.round((500 + 1800 * bite) * dt), 9, 2.3, moved);
+        this.env.wake.mark(from.subVectors(v, moved), v, 1.6 + 1.6 * bite, 0.5 * bite, 0.35 + 0.65 * bite);
+      } else for (let i = 0; i < 5; i++) this.fx.add(from.copy(v).addScaledVector(moved, -Math.random()), w.copy(ac.vel).multiplyScalar(0.5).addScaledVector(out, 5 + rnd(4)).setY(jet * (0.5 + Math.random() * 0.6)), { life: 0.9, size: 1.2, grow: 7, color: [0.36, 0.46, 0.58], alpha: 0.4 * bite + 0.1, drag: 1, rise: -9 });
+    }
+  }
+
+  /** Something hit the sea: a column of water and a ring that spreads. */
+  splash(pos, size) {
+    v.set(pos.x, 0.4, pos.z);
+    if (this.swarm && this.composer) {
+      this.swarm.emit(SPRAY, v, w.set(0, 13 + 16 * size, 0), Math.round(16 + 240 * size), 4 + 9 * size, 1.4 + 1.6 * size);
+      this.env.wake.mark(v, v, 1.3 + 9 * size, 0.6 + 0.9 * size, 0.7 + 0.3 * size);
+    }
+    this.fx.add(v, w.set(rnd(2), 14 + 10 * size, rnd(2)), { life: 0.8 + size, size: 2 + 8 * size, grow: 7 + 12 * size, color: [0.85, 0.9, 0.95], alpha: 0.5, drag: 1.4, rise: -10 });
   }
 
   jetView(ac) {

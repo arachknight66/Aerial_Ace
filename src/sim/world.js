@@ -5,6 +5,7 @@ import { leadPoint, closestApproach, proportionalNavigation, MUZZLE } from './ba
 import { surfaceAt, lineOfSight, valleyCenter, setMap, CORRIDOR_END } from './terrain.js';
 import { Maneuver } from './maneuver.js';
 import { steerToward } from './autopilot.js';
+import { overWater, skim } from './water.js';
 import { DIFFICULTY, PLAYER, GUN, MISSILE, GROUND } from './config.js';
 import { openMission, place, sectorAt } from './mission.js';
 
@@ -339,7 +340,9 @@ export class World {
     if (p.sinceHit > PLAYER.regenDelay && p.hp < PLAYER.regenCap) p.hp = Math.min(PLAYER.regenCap, p.hp + PLAYER.regenRate * dt);
     p.rails = p.rails.map((r) => Math.max(0, r - dt));
 
-    if (p.pos.y - surfaceAt(p.pos.x, p.pos.z) < 3) { this.crash = true; p.hp = 0; this.kill(p, 'terrain'); return; }
+    const wet = p.wet > 0, sank = skim(p, dt);
+    if (p.wet > 0 && !wet) this.emit('skim', { pos: p.pos.clone() });
+    if (sank || p.pos.y - surfaceAt(p.pos.x, p.pos.z) < (p.pos.y < 9 && overWater(p.pos.x, p.pos.z) ? 0.5 : 3)) { this.crash = true; p.hp = 0; this.kill(p, 'terrain'); return; }
 
     if (!p.target || !p.target.alive || p.target.pos.distanceTo(p.pos) > 10000) this.cycleTarget(true);
     if (input.nextTarget) { this.cycleTarget(); this.chosen = this.time + 6; }
