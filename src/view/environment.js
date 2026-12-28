@@ -151,8 +151,19 @@ export class Environment {
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 20), new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, depthTest: false, uniforms: shared,
       vertexShader: 'varying vec3 vD; void main(){ vD = position; vec4 p = projectionMatrix * vec4(mat3(modelViewMatrix) * position * 1000.0, 1.0); gl_Position = p; }',
-      fragmentShader: `varying vec3 vD; ${SKY_FN}
+      fragmentShader: `varying vec3 vD; uniform float uStars; ${SKY_FN}
+        /** Stars on a cube of cells: one in twelve cells holds one, most of them faint, each with its own temperature. */
+        vec3 stars(vec3 d) {
+          vec3 a = abs(d); vec2 p; float face;
+          if (a.x > a.y && a.x > a.z) { p = d.yz / a.x; face = 1.0 + step(0.0, d.x); } else if (a.y > a.z) { p = d.xz / a.y; face = 3.0; } else { p = d.xy / a.z; face = 5.0 + step(0.0, d.z); }
+          p *= 95.0; vec2 id = floor(p) + face * 311.0, at = fract(p) - 0.5; float pick = hash21(id);
+          if (pick > 0.085) return vec3(0.0);
+          vec2 off = (vec2(hash21(id + 3.1), hash21(id + 8.7)) - 0.5) * 0.7; float size = max(0.05, fwidth(p.x) * 0.9), r = length(at - off) / size, k = hash21(id + 5.3);
+          float bright = 0.1 + 1.5 * k * k * k * k; bright *= 0.85 + 0.15 * sin(uTime * (2.0 + 5.0 * k) + pick * 90.0);
+          return mix(vec3(1.0, 0.8, 0.6), vec3(0.7, 0.83, 1.0), hash21(id + 1.7)) * bright * exp(-r * r * 2.0);
+        }
         void main(){ vec3 d = normalize(vD); vec3 c = skyColor(d);
+          if (uStars > 0.5) c += stars(d) * smoothstep(0.02, 0.35, d.y);
           c += uSunColor * smoothstep(0.99985, 0.99995, dot(d, uSunDir)) * 7.0;
           vec2 q = d.xz / (d.y + 0.12) * vec2(1.3, 3.2); // high cirrus streaks
           float ci = smoothstep(0.52, 0.95, vnoise(q + uTime*0.002) * 0.6 + vnoise(q*3.1) * 0.3 + vnoise(q*7.0)*0.1);
@@ -374,7 +385,7 @@ export class Environment {
     this.solvedAt = degrees;
     const el = degrees * Math.PI / 180, az = this.look.azimuth * Math.PI / 180, rich = this.quality !== 'low';
     shared.uSunDir.value.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
-    this.exposure = solveSky(shared.uSunDir.value, this.look.albedo);
+    this.exposure = solveSky(shared.uSunDir.value, this.look.albedo, this.look.dim);
     this.sun.color.copy(shared.uSunLight.value); this.sun.intensity = Math.PI;
     this.fill.color.copy(shared.uFill.value); this.fill.groundColor.copy(shared.uBounce.value); this.fill.intensity = rich ? 0 : Math.PI * 1.3;
 

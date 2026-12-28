@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildJet, body, foil, mirrored, flameMaterial } from './jets.js';
 import { structureMaterial } from './pbr.js';
+import { FX_LAYER } from './vapour.js';
+import { LAMP } from '../sim/stealth.js';
+import { GROUND } from '../sim/config.js';
 
 // Ground targets, built from code like everything else. Aircraft live in jets.js.
 
@@ -48,8 +51,28 @@ let steelMat, matteMat;
 const steel = () => (steelMat ??= structureMaterial({ metalness: 0.2, roughness: 0.85, scale: 0.05 }));
 const concreteMat = () => (matteMat ??= structureMaterial());
 
+let beamMat;
+/** A searchlight's beam: dusty air lit from inside, brightest near the lamp. Its shape is the one the game tests against. */
+function buildBeam() {
+  const L = GROUND.lamp.range, g = new THREE.ConeGeometry(1, 1, 40, 12, true); g.translate(0, -0.5, 0); g.rotateX(Math.PI / 2); // apex at the origin, opening towards -z
+  g.scale(Math.tan(LAMP.half) * L, Math.tan(LAMP.top / 2) * L, L); g.rotateX(LAMP.top / 2 - 0.02);
+  beamMat ??= new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+    vertexShader: 'varying vec3 vN, vP; varying float vZ; void main(){ vZ = length(position) / ' + L.toFixed(1) + '; vN = mat3(modelMatrix) * normal; vec4 w = modelMatrix * vec4(position, 1.0); vP = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+    fragmentShader: `varying vec3 vN, vP; varying float vZ;
+      void main(){ float rim = abs(dot(normalize(vN), normalize(cameraPosition - vP)));
+        float a = pow(max(0.0, 1.0 - vZ), 1.6) * (0.05 + 0.6 * exp(-vZ * 14.0)) * smoothstep(0.0, 0.55, rim) * smoothstep(3.0, 60.0, distance(cameraPosition, vP));
+        gl_FragColor = vec4(vec3(1.0, 0.95, 0.8) * a, a); }`,
+  });
+  const beam = new THREE.Mesh(g, beamMat); beam.layers.set(FX_LAYER); beam.renderOrder = 5;
+  return beam;
+}
+
+const beaconMat = {};
+const beacon = (color, y, r = 0.9) => { const m = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), beaconMat[color] ??= new THREE.MeshBasicMaterial({ color: new THREE.Color(...{ red: [6, 0.4, 0.25], amber: [6, 3, 0.7] }[color]) })); m.position.y = y; return m; };
+
 export function buildGround(kind) {
-  const matte = ['hangar', 'tank', 'ship', 'cruiser', 'relay'].includes(kind) ? steel() : concreteMat();
+  const matte = ['hangar', 'tank', 'ship', 'cruiser', 'relay', 'archive', 'lamp'].includes(kind) ? steel() : concreteMat();
   const group = new THREE.Group(), parts = [];
   const olive = 0x4d5140, dark = 0x2c2e29, concrete = 0x7f7d76;
   let spinner = null;
@@ -75,7 +98,12 @@ export function buildGround(kind) {
   if (kind === 'ship' || kind === 'cruiser') {
     const s = warship(kind === 'ship' ? 80 : 165, kind === 'cruiser'); parts.push(...s.parts);
     spinner = new THREE.Mesh(box(kind === 'ship' ? 6 : 11, 1.6, 0.6, 0, 0, 0, 0x3a3f44), steel()); spinner.position.set(0, s.top, s.z);
-  } else if (kind === 'relay') { // lattice mast with drum aerials
+  } else if (kind === 'lamp') { // a drum light on a post, and the beam it throws
+    parts.push(box(9, 10, 9, 0, -3, 0, concrete), box(4, 7, 4, 0, 5, 0, olive));
+    const drum = new THREE.CylinderGeometry(2.6, 2.6, 4, 20); drum.rotateX(Math.PI / 2);
+    const head = new THREE.Group(), glass = new THREE.Mesh(new THREE.CircleGeometry(2.3, 24).rotateY(Math.PI), new THREE.MeshBasicMaterial({ color: new THREE.Color(14, 13, 11) })); glass.position.z = -2.05;
+    head.add(new THREE.Mesh(paint(drum, dark), steel()), glass, buildBeam()); head.position.y = 10.5; group.add(head); group.userData.head = head;
+  } else if (kind === 'relay' || kind === 'archive') { // lattice mast with drum aerials
     parts.push(box(16, 6, 16, 0, -1, 0, concrete), box(9, 4, 6, 11, 2, 0, 0x8d8b80));
     const bar = (x0, y0, z0, x1, y1, z1, r, c) => { const a = new THREE.Vector3(x0, y0, z0), b = new THREE.Vector3(x1, y1, z1), l = a.distanceTo(b), t = new THREE.CylinderGeometry(r, r, l, 5); t.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).divideScalar(l))); parts.push(paint(at(t, ...a.add(b).multiplyScalar(0.5).toArray()), c)); };
     const wide = (y) => 5.5 - 4.6 * (y / 62), corner = [[1, 1], [1, -1], [-1, -1], [-1, 1]];
@@ -96,6 +124,7 @@ export function buildGround(kind) {
     j.userData.model.children.forEach((c) => { if (c.material === j.userData.flame) c.visible = false; });
     group.add(j);
   } else group.add(new THREE.Mesh(mergeGeometries(parts), matte));
+  if (kind === 'archive') group.add(beacon('amber', 73, 1.3)); if (kind === 'radar') group.add(beacon('red', 21));
   if (spinner) { group.add(spinner); group.userData.spinner = spinner; }
   return group;
 }

@@ -84,15 +84,17 @@ const COSINE = [1, 2 / 3, 2 / 3, 2 / 3, 0.25, 0.25, 0.25, 0.25, 0.25]; // clampe
  * table, the direct sunlight, and the whole sky's light as spherical harmonics.
  * Returns the exposure an adapted eye would settle on.
  */
-export function solveSky(sunDir, albedo = [0.13, 0.12, 0.085]) {
+export function solveSky(sunDir, albedo = [0.13, 0.12, 0.085], dim = 1) {
+  const tint = dim < 1 ? [dim * 0.62, dim * 0.84, dim * 1.2] : [1, 1, 1]; // rods see blue best, which is why moonlight looks blue
   const sunEl = Math.asin(sunDir.y);
   for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) lut.set(scatter((j / (N - 1)) ** 2 * Math.PI / 2 + 0.002, i / (N - 1) * Math.PI, sunEl), (j * N + i) * 4);
+  for (let i = 0; i < lut.length; i++) lut[i] *= i % 4 < 3 ? tint[i % 4] : dim * 0.5;
   for (let i = 0; i < lut.length; i++) half[i] = THREE.DataUtils.toHalfFloat(lut[i]);
   texture.needsUpdate = true;
 
-  const direct = transmittance(400, sunDir.y), peak = Math.max(...direct, 1e-4);
+  const direct = transmittance(400, sunDir.y).map((x, k) => x * tint[k]), peak = Math.max(...direct, 1e-4);
   shared.uSunLight.value.setRGB(...direct).multiplyScalar(SUN / Math.PI);
-  shared.uSunColor.value.setRGB(...direct).multiplyScalar(1 / Math.max(0.55, peak));
+  shared.uSunColor.value.setRGB(...direct).multiplyScalar(dim < 1 ? 0.3 / peak : 1 / Math.max(0.55, peak)); shared.uStars.value = dim < 1 ? 1 : 0;
   shared.uMieTint.value.setRGB(...direct).multiplyScalar(1 / Math.max(1e-3, direct[1]));
   const at = (i, j) => lut.subarray((j * N + i) * 4, (j * N + i) * 4 + 3);
   shared.uZenith.value.setRGB(...at(24, N - 1));

@@ -188,6 +188,8 @@ export class Stage {
 
   jetView(ac) {
     let view = this.views.get(ac.id);
+    if (view && ac.moved) { this.removeView(view); this.views.delete(ac.id); view = null; }
+    ac.moved = false;
     if (!view) {
       const obj = ac.kind === 'courier' ? buildCourier() : buildJet(ac.kind);
       const flame = obj.userData.flame;
@@ -227,7 +229,7 @@ export class Stage {
 
   sync(dt) {
     const world = this.world, live = new Set();
-    for (const ac of [world.player, ...(world.ward ? [world.ward] : []), ...world.enemies]) {
+    for (const ac of [world.player, ...(world.ward ? [world.ward] : []), ...(world.wing ? [world.wing] : []), ...world.enemies]) {
       if (ac.side === 'us' && !ac.alive) continue;
       live.add(ac.id);
       this.syncAircraft(ac, dt);
@@ -248,6 +250,7 @@ export class Stage {
         this.views.set(g.id, view);
       }
       if (view.obj.userData.spinner && g.alive) view.obj.userData.spinner.rotation.y += dt * 1.6;
+      const head = view.obj.userData.head; if (head) { head.rotation.y = -g.aim; head.visible = g.alive; }
       if (!g.alive) {
         if (!view.dead) { view.dead = true; view.fall = 0; if (!this.falls(g)) view.obj.scale.y = 0.35; view.obj.traverse((o) => { if (o.isMesh) { o.material = o.material.clone(); o.material.color?.setScalar(0.12); } }); }
         if (this.falls(g) && view.fall < 1) { // a mast topples, a ship rolls over and goes down
@@ -343,6 +346,11 @@ export class Stage {
     if (mode === 'target' && p.target) {
       m4.lookAt(p.pos, p.target.pos, w.set(0, 1, 0)); q.setFromRotationMatrix(m4);
       this.camQuat.copy(q);
+    }
+    if (this.glance?.x || this.glance?.y || this.turned) { // the right stick looks round; let go and the view swings back
+      const g = (this.turned ??= { x: 0, y: 0 }), k = 1 - Math.exp(-dt * 7); g.x += ((this.glance?.x ?? 0) * 2.6 - g.x) * k; g.y += ((this.glance?.y ?? 0) * 0.9 - g.y) * k;
+      q.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(-g.y, -g.x, 0, 'YXZ')));
+      if (Math.abs(g.x) + Math.abs(g.y) < 0.002) this.turned = null;
     }
     if (mode === 'back') q.multiply(new THREE.Quaternion().setFromAxisAngle(w.set(0, 1, 0), Math.PI));
     if (view) view.obj.visible = !nose;

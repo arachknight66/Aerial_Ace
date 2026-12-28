@@ -2,8 +2,8 @@
 
 A fighter jet combat game that runs entirely offline. Eleven pilots flew into Directorate
 airspace and were met every time by a fighter already waiting. Something was solving for them.
-You are the twelfth: six missions over four maps, against the machine that predicts you and
-Varg, the pilot who never needed it.
+You are the twelfth: seven missions over four maps, with your wingman Ash, against the machine that
+predicts you and Varg, the pilot who never needed it.
 
 ![Dogfight in the gorge](docs/dogfight.jpg)
 
@@ -28,6 +28,7 @@ It starts full screen; F11 switches to a window. The same game is also a single 
 | W or Shift / S | Afterburner / air brake |
 | T or Tab | Next target (picked for you otherwise) |
 | C (hold) / B (hold) / V | Watch target / look back / change view |
+| G | Orders for Ash: attack my target, stay close, fight freely |
 | P or Esc | Pause |
 
 **Manoeuvres.** Hold Q (Z in Expert) and tap W A S D, or tap a gamepad's directional pad. Steer to take over.
@@ -48,10 +49,44 @@ surface: it throws up a sheet of spray and leaves a foaming wake. A steep dive i
 
 Let go of the keys and the wings level and the height holds. The jet banks, levels out, chooses targets and avoids the ground by itself. **Settings → Controls →
 Expert** gives you pitch, roll and rudder on W S A D and Q E, and turns most of that help off; the wings still level after half a second without input.
-A standard gamepad works with both. **Open Skies** on the menu is an endless dogfight over any map.
+**Open Skies** on the menu is an endless dogfight over any map.
 **Settings → Sun glare** sets how strongly the sun and lens dazzle.
 
 ![Skarn Fjord, the Tamarisk Basin, Vardholm and the Karsk Coast](docs/maps.jpg)
+
+## Ash, your wingman
+
+Ash flies on your right in every mission: takes the enemies you are not fighting, comes back when somebody
+gets on your tail, and clears launchers when the sky is empty. Hurt badly, Ash pulls out for half a minute to put the fire out
+and returns. Ash's kills score half points, and Varg is left to you.
+
+![Ash on the wing at the mouth of Skarn Fjord](docs/wingman.jpg)
+
+## Unobserved, the stealth mission
+
+Mission five is flown by moonlight, to copy three archives without anyone knowing. The bar under the compass is how sure
+they are that somebody is there. Stay under 165 m and radar cannot see you, keep out of the searchlight beams, stay
+out of the cones in front of the patrols (drawn on the map), and leave the afterburner alone. Pass each amber mast with it
+ahead of you for two seconds. If the alarm goes up, two fighters come for you; lose them or shoot them down and hide for 12 seconds to
+call it off. Cadet forgives three alarms per sector, Pilot two and Ace one.
+
+![Searchlights in the Tamarisk Basin](docs/unobserved.jpg)
+
+## Controllers
+
+Plug in or pair an Xbox, PlayStation, Nintendo or other controller and press a button. It works in the menus too, prompts change to the
+names on your buttons, and **Settings → Controller** changes any button and turns vibration off.
+
+| Xbox | PlayStation | Action | Xbox | PlayStation | Action |
+| --- | --- | --- | --- | --- | --- |
+| Left stick | Left stick | Fly | RT / LT | R2 / L2 | Afterburner / air brake |
+| Right stick | Right stick | Look around | View | Share | Orders for Ash |
+| A | Cross | Cannon | Left stick press | L3 | Watch target (hold) |
+| B | Circle | Missile | Right stick press | R3 | Change view |
+| X | Square | Flares | LB / RB | L1 / R1 | Rudder (Expert) |
+| Y | Triangle | Next target | Menu | Options | Pause |
+
+The directional pad taps out manoeuvres, with up as W and down as S.
 
 ## The physics
 
@@ -71,6 +106,9 @@ A standard gamepad works with both. **Open Skies** on the menu is an endless dog
 - **Enemy pilots:** each one simulates 11 manoeuvres about three seconds ahead (yo-yos, breaks,
   scissors, extensions and more), scores them against where you may go, and flies the best. They flank,
   call for help and dodge missiles, using the same airframe and equations as you.
+- **Being seen:** radar follows the radar equation, so the range at which it notices you grows as the fourth root of
+  the cross-section you show: a belly or an open air brake counts for more than a nose. Searchlights and patrols need a clear line of sight.
+- **Wingman:** Ash thinks with the same simulation as the enemy pilots, plus rules for formation and for whom to help.
 - **Land:** 300,000 simulated raindrops carve the mountains, moving soil downhill.
 - **Towns:** wave function collapse lays out streets and blocks from tiles whose edges must match.
 
@@ -111,11 +149,12 @@ npm run build        # writes dist/aerial-ace.html
 npm run package      # builds the Linux and Windows downloads into release/
 npm test             # physics, weapons, and a bot that flies the whole campaign
 node tests/smoke.cjs # drives the built game in Chromium offline (needs Playwright)
+node tests/smoke-pad.cjs # the same with nothing but a simulated controller
 ```
 
 `src/sim` is the game itself, with no rendering or DOM. `src/view` draws it with
 three.js, `src/ui` handles input, sound and the HUD. Balance is in `src/sim/config.js`,
-the campaign in `src/sim/mission.js`, the maps in `src/sim/maps.js`.
+the campaign in `src/sim/mission.js`, Ash in `src/sim/wingman.js`, stealth in `src/sim/stealth.js`, the maps in `src/sim/maps.js`.
 
 All models, terrain, effects and sounds are generated by code. Bundled third-party
 work: [three.js](https://threejs.org) and [Electron](https://www.electronjs.org) (MIT), and the

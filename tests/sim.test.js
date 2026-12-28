@@ -84,7 +84,7 @@ test('every map has a flyable valley from end to end, and every target stands in
     setMap(m.map);
     for (const [i, q] of m.sectors.entries()) {
       assert.ok(i === 0 || q.start > m.sectors[i - 1].start);
-      if (q.goal === 'destroy') assert.ok(q.ground.some((g) => g.mark));
+      if (q.goal === 'destroy' || q.goal === 'scan') assert.ok(q.ground.some((g) => g.mark));
       for (const g of q.ground) {
         const at = place(g); assert.ok(at.s > 0 && at.s < CORRIDOR_END, `${m.id} ${g.kind}`);
         const wet = heightAt(at.x, -at.s) < 0, afloat = g.kind === 'ship' || g.kind === 'cruiser';
@@ -157,7 +157,7 @@ test('the valley stays open from coast to coast and hides the player from the ri
 
 test('missiles kill a target that flies straight', () => {
   const w = new World({ rng: seeded(3) });
-  w.spawnFighters({ count: 1, ahead: 2500, alt: 900 });
+  w.spawnFighters({ count: 1, ahead: 2500, alt: 900 }); w.wing = null;
   const e = w.enemies[0];
   e.pilot.step = () => {};
   w.launch(w.player, e, 'player');
@@ -297,6 +297,14 @@ test('letting go of the keys levels the wings and holds height and heading', () 
     assert.ok(most(end, (q) => Math.abs(q.bank)) < 1.5, 'wings level');
     assert.ok(most(end, (q) => q.y) - Math.min(...end.map((q) => q.y)) < 2, 'height held');
     assert.ok(most(end, (q) => q.heading) - Math.min(...end.map((q) => q.heading)) < 0.5, 'heading held');
+  }
+});
+
+test('letting go in a climbing turn brings the wings level at once, not after a long hang on one side', () => {
+  for (const hold of [1, 2.5]) for (const side of ['ArrowLeft', 'ArrowRight']) {
+    const { log } = pilot({ keys: { [side]: [0, hold], ArrowUp: [0, hold] }, seconds: hold + 9 });
+    assert.ok(most(log.filter((q) => q.t > hold + 3), (q) => Math.abs(q.bank)) < 20, `${side} for ${hold} s`);
+    assert.ok(most(log.filter((q) => q.t > hold + 8), (q) => Math.abs(q.bank)) < 4, `${side} for ${hold} s, at the end`);
   }
 });
 

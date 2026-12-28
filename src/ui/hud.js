@@ -2,9 +2,11 @@ import { Vector3 } from 'three';
 import { leadPoint } from '../sim/ballistics.js';
 import { surfaceAt, valleyCenter, valleyWidth, CORRIDOR_END } from '../sim/terrain.js';
 import { MANEUVERS, Maneuver } from '../sim/maneuver.js';
-import { PLAYER, GUN } from '../sim/config.js';
+import { PLAYER, GUN, GROUND } from '../sim/config.js';
+import { LAMP, PATROL } from '../sim/stealth.js';
+import { ORDERS } from '../sim/wingman.js';
 
-const INK = '#a9ffc4', DIM = '#8fd3a6', FOE = '#ff7a5c', AMBER = '#ffc46b', SHADE = 'rgba(4,14,16,0.75)';
+const INK = '#a9ffc4', DIM = '#8fd3a6', FOE = '#ff7a5c', ALLY = '#8fd0ff', AMBER = '#ffc46b', SHADE = 'rgba(4,14,16,0.75)';
 const ENEMY_VOICES = new Set(['VARG', 'HALCYON', 'BANDIT']);
 const v = new Vector3(), lead = new Vector3(), dir = new Vector3();
 const DEG = 180 / Math.PI;
@@ -30,10 +32,13 @@ export class Hud {
   announce(title, sub) { this.toast = { title, sub, t: 5 }; }
 
   event(type, e, world) {
-    if (type === 'radio') this.radio.push({ ...e, t: 0 });
+    if (type === 'radio') { if (!e.chatter || !this.radio.length) this.radio.push({ ...e, t: 0 }); }
+    else if (type === 'alarm') { if (!e.over) this.announce(`Alarm ${e.count} of ${e.limit}`, `They have seen you. Shoot down the fighters or stay out of sight until it passes.${e.count === e.limit ? ' One more and it is over.' : ''}`); }
+    else if (type === 'allClear') this.announce('Lost them', 'They have stopped looking. Go dark again.');
+    else if (type === 'scanned') { if (e.left) this.announce('Archive read', `${e.left} left. Nobody noticed.`); }
     else if (type === 'kill' && e.points) {
       const what = e.entity.isGround ? e.entity.spec.label : e.entity.name;
-      this.log.unshift({ text: `${what} destroyed`, pts: `+${e.points}`, t: 4 });
+      this.log.unshift({ text: e.by === 'wing' ? `Ash: ${what} destroyed` : `${what} destroyed`, pts: `+${e.points}`, t: 4 });
       this.log.length = Math.min(4, this.log.length);
     } else if (type === 'hit') {
       if (e.entity === world.player) this.hurt = Math.min(1, this.hurt + 0.2 + e.amount / 40);
@@ -45,7 +50,7 @@ export class Hud {
     else if (type === 'refused') this.note(e.why, 3);
     else if (type === 'trick') this.trick = e.name;
     else if (type === 'trickOver') this.trick = null;
-    else if (type === 'goal' && world.sectors[world.sector + 1]) this.announce({ destroy: 'All targets destroyed', hold: 'Sky clear', duel: 'Varg is down' }[e.sector.goal] ?? 'Clear', e.sector.goal === 'destroy' ? 'Continue north.' : '');
+    else if (type === 'goal' && world.sectors[world.sector + 1]) this.announce({ destroy: 'All targets destroyed', scan: 'All archives read', hold: 'Sky clear', duel: 'Varg is down' }[e.sector.goal] ?? 'Clear', e.sector.goal === 'destroy' || e.sector.goal === 'scan' ? 'Continue north.' : '');
   }
 
   project(p, camera) {
@@ -73,25 +78,26 @@ export class Hud {
     const c = this.c, p = world.player, { W, H } = this;
     c.setTransform(this.r * this.k, 0, 0, this.r * this.k, 0, 0);
     c.clearRect(0, 0, W, H);
-    this.t = (this.t ?? 0) + dt;
-    this.hurt = Math.max(0, this.hurt - dt * 1.4); this.hitMark -= dt;
+    this.t = (this.t ?? 0) + dt; this.quiet = Boolean(world.watch && !world.watch.alarm);
+    this.pad = input.pads; this.hurt = Math.max(0, this.hurt - dt * 1.4); this.hitMark -= dt;
     this.vignette(p);
     if (paused) return;
     this.comms(dt);
     if (!p.alive) return;
 
-    this.markers(world, camera);
+    this.markers(world, camera, input);
     if (mode !== 'back') this.sights(world, camera, input);
     this.tapes(p);
     this.heading(p);
-    this.stores(p);
+    this.stores(p); if (world.wing) this.wingman(world, input);
+    if (world.watch) this.exposure(world.watch, p);
     this.radar(world);
     this.objective(world);
     this.warnings(world, alerts);
     this.killLog(dt);
     this.combos(p, input);
-    this.banner(dt);
-    if (input.settings.mouse && !input.locked) this.text(input.simple ? 'Click to fly with the mouse, or steer with the arrow keys' : 'Click to fly with the mouse, or press M for keyboard flight', this.W / 2, this.H * 0.68, { size: 15, align: 'center', color: '#fff' });
+    this.banner(dt, world.watch ? 40 : 0);
+    if (input.settings.mouse && !input.locked && !input.pads.inUse) this.text(input.simple ? 'Click to fly with the mouse, or steer with the arrow keys' : 'Click to fly with the mouse, or press M for keyboard flight', this.W / 2, this.H * 0.68, { size: 15, align: 'center', color: '#fff' });
   }
 
   vignette(p) {
@@ -110,9 +116,10 @@ export class Hud {
   markers(world, camera) {
     const p = world.player, { W, H } = this;
     if (world.ward?.alive) this.friend(world.ward, p, camera);
-    const marks = world.ground.filter((g) => g.mark && g.alive && g.sector === world.sector), nearest = marks.sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos))[0];
+    if (world.wing) this.friend(world.wing, p, camera, true);
+    const marks = world.ground.filter((g) => g.mark && !g.scanned && g.alive && g.sector === world.sector), nearest = marks.sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos))[0];
     for (const e of [...world.enemies, ...world.ground]) {
-      if (!e.alive) continue;
+      if (!e.alive || e.scanned) continue;
       const range = e.pos.distanceTo(p.pos);
       if (range > (e.mark ? (e.sector === world.sector ? 16000 : 5200) : e.isGround ? 5200 : 10000)) continue;
       const s = this.project(e.pos, camera), locked = e === p.target;
@@ -133,6 +140,8 @@ export class Hud {
             if (solid) this.text('LOCK', s.x, s.y - d - 11, { size: 13, color: AMBER, align: 'center', bold: true });
           }
         } else if (!e.isGround || e.mark) this.text(km(range), s.x, s.y + b + 10, { size: 11, color, align: 'center' });
+        if (e.scan > 0) this.stroke((c) => { c.arc(s.x, s.y, b + 9, -Math.PI / 2, -Math.PI / 2 + Math.min(1, e.scan) * 2 * Math.PI); }, INK, 3.4);
+        if (world.watch && e.sees) this.text('SEES YOU', s.x, s.y - b - 12, { size: 11, color: '#ff5a45', align: 'center', bold: true });
       } else if (locked || e === nearest || (!e.isGround && range < 2500)) this.edgeArrow(e.pos, camera, locked || e.mark ? AMBER : FOE, locked || e.mark ? km(range) : '');
     }
     for (const m of world.missiles) if (m.target === p) {
@@ -144,19 +153,39 @@ export class Hud {
     }
   }
 
-  friend(ac, p, camera) {
-    const { W, H } = this, s = this.project(ac.pos, camera), blue = '#8fd0ff', hull = `${Math.ceil((ac.hp / ac.maxHp) * 100)}%`;
-    if (!(s.front && s.x > 20 && s.x < W - 20 && s.y > 20 && s.y < H - 20)) { this.edgeArrow(ac.pos, camera, blue, km(ac.pos.distanceTo(p.pos))); return; }
+  friend(ac, p, camera, quiet = false) {
+    const { W, H } = this, s = this.project(ac.pos, camera), blue = ALLY, hull = `${Math.ceil((ac.hp / ac.maxHp) * 100)}%`;
+    if (!(s.front && s.x > 20 && s.x < W - 20 && s.y > 20 && s.y < H - 20)) { if (!quiet) this.edgeArrow(ac.pos, camera, blue, km(ac.pos.distanceTo(p.pos))); return; }
+    if (quiet && ac.pos.distanceTo(p.pos) < 260) { this.text(ac.name, s.x, s.y - 26, { size: 12, color: blue, align: 'center', bold: true }); return; } // close by, the jet speaks for itself
     this.stroke((c) => { c.moveTo(s.x + 15, s.y); c.arc(s.x, s.y, 15, 0, 7); }, blue, 1.6);
     this.text(ac.name, s.x + 22, s.y - 7, { size: 13, color: blue, bold: true });
     this.text(`${km(ac.pos.distanceTo(p.pos))}  ${hull}`, s.x + 22, s.y + 9, { size: 13, color: ac.hp < ac.maxHp * 0.4 ? '#ff5a45' : blue });
+  }
+
+  /** Ash: condition, what they are doing, and the button that changes it. */
+  wingman(world, input) {
+    const w = world.wing, x = 34, y = this.H - 34 - 176 - 44, quiet = world.watch && !world.watch.alarm;
+    const doing = w.out > 0 ? `Damaged, back in ${Math.ceil(w.out)} s` : quiet ? 'Weapons cold, on your wing' : ORDERS[w.pilot.order];
+    this.text('ASH', x, y, { size: 15, bold: true, color: ALLY }); this.text(w.out > 0 ? '' : `${Math.ceil(w.hp)}%`, x + 42, y, { size: 13, color: w.hp < 40 ? AMBER : ALLY });
+    this.text(doing, x, y + 20, { size: 13, mono: false, color: w.out > 0 ? AMBER : INK });
+    if (!quiet && !w.out && world.time < 40) this.text(`${input.pads.inUse ? input.pads.label('order') : 'G'}: change orders`, x, y - 20, { size: 12, mono: false, color: DIM });
+  }
+
+  /** How sure they are that somebody is here, who is looking, and whether the ground is hiding you. */
+  exposure(watch, p) {
+    const x = this.W / 2, y = 78, w = 230, f = watch.exposure, seen = watch.rate > 0, color = watch.alarm || f > 0.66 ? '#ff5a45' : f > 0.05 || seen ? AMBER : INK;
+    this.stroke((c) => { c.moveTo(x - w / 2, y); c.lineTo(x + w / 2, y); }, 'rgba(169,255,196,0.28)', 6);
+    if (f > 0.005) this.stroke((c) => { c.moveTo(x - w * f / 2, y); c.lineTo(x + w * f / 2, y); }, color, 6);
+    const say = watch.alarm ? `ALARM: ${watch.cold > 0.5 ? `hidden for ${Math.floor(watch.cold)} of 12 s` : 'they can see you'}` : seen ? `SEEN BY ${watch.by}` : watch.low ? 'UNSEEN' : 'TOO HIGH FOR RADAR COVER';
+    this.text(say, x, y + 18, { size: 13, align: 'center', bold: true, color: !seen && !watch.alarm && !watch.low ? AMBER : color });
+    if (p.controls.burner && !watch.alarm) this.text('AFTERBURNER SHOWS', x, y - 14, { size: 11, align: 'center', color: AMBER });
   }
 
   /** While the manoeuvre key is held: what each run of taps does, and which are open to you now. */
   combos(p, input) {
     const { W, H } = this, box = 19;
     if (this.trick) { this.text(this.trick, W / 2, H * 0.72, { size: 22, align: 'center', bold: true, mono: false, color: '#fff' }); this.text('Steer to take over', W / 2, H * 0.72 + 23, { size: 12, align: 'center', color: DIM }); }
-    if (!input.combo.open) return;
+    if (!input.combo.open && !(input.combo.pad > 0 && input.combo.taps)) return;
     const list = Object.entries(MANEUVERS), rows = Math.ceil(list.length / 2), x0 = W / 2 - 290, y0 = H * 0.6, c = this.c;
     c.fillStyle = 'rgba(6,20,22,0.74)'; c.fillRect(x0 - 22, y0 - 26, 624, rows * 27 + 26);
     list.forEach(([id, m], i) => {
@@ -247,7 +276,7 @@ export class Hud {
     this.text(`M ${p.mach.toFixed(2)}`, L, cy + 34, { size: 13 });
     this.text(`G ${p.load.toFixed(1)}`, L, cy + 52, { size: 13, color: p.load > 7.5 ? AMBER : INK });
     this.text(`α ${(p.alpha * DEG).toFixed(0)}°`, L, cy + 70, { size: 13, color: p.stalled ? AMBER : INK });
-    this.text(`AGL ${Math.round(agl)}`, x1, cy + 34, { size: 13, color: agl < 150 ? AMBER : INK });
+    this.text(`AGL ${Math.round(agl)}`, x1, cy + 34, { size: 13, color: (this.quiet ? agl > 150 : agl < 150) ? AMBER : INK });
     // Energy height and its rate: is this turn paying for itself?
     const es = p.specificEnergy;
     const rate = this.lastEs === undefined ? 0 : (es - this.lastEs) / Math.max(1e-3, this.t - this.lastT);
@@ -311,17 +340,22 @@ export class Hud {
     for (const g of world.ground) {
       if (!g.alive || g.pos.distanceTo(p.pos) > range * 1.8) continue;
       const [x, y] = map(g.pos.x, g.pos.z);
-      if (g.spec.role === 'missile' && world.radarUp(g.sector)) { c.beginPath(); c.arc(x, y, (g.spec.range / range) * R, 0, 7); c.strokeStyle = g.sees ? 'rgba(255,90,60,0.8)' : 'rgba(255,122,92,0.28)'; c.lineWidth = 1; c.stroke(); }
-      const m = g.mark && g.sector === world.sector ? 3.5 : 2; c.fillStyle = m > 2 ? AMBER : FOE; c.fillRect(x - m, y - m, m * 2, m * 2);
+      const sweep = (reach, seen, from = 0, to = 7) => { c.beginPath(); if (to < 7) c.moveTo(x, y); c.arc(x, y, (reach / range) * R, from, to); c.closePath(); c.fillStyle = seen ? 'rgba(255,90,60,0.4)' : 'rgba(255,196,107,0.17)'; c.fill(); };
+      if (world.watch && g.kind === 'radar') sweep(world.watch.radarRange(g), g.sees); // it grows as you show it more of the jet
+      if (g.kind === 'lamp') sweep(GROUND.lamp.range, g.sees, g.aim - a - LAMP.half - Math.PI / 2, g.aim - a + LAMP.half - Math.PI / 2);
+      if (g.spec.role === 'missile' && !this.quiet && world.radarUp(g.sector)) { c.beginPath(); c.arc(x, y, (g.spec.range / range) * R, 0, 7); c.strokeStyle = g.sees ? 'rgba(255,90,60,0.8)' : 'rgba(255,122,92,0.28)'; c.lineWidth = 1; c.stroke(); }
+      const m = g.mark && !g.scanned && g.sector === world.sector ? 3.5 : 2; c.fillStyle = m > 2 ? AMBER : FOE; c.fillRect(x - m, y - m, m * 2, m * 2);
     }
     for (const e of world.enemies) if (e.alive) {
       let [x, y] = map(e.pos.x, e.pos.z);
       const d = Math.hypot(x - cx, y - cy); if (d > R - 5) { x = cx + ((x - cx) / d) * (R - 5); y = cy + ((y - cy) / d) * (R - 5); }
       const h = Math.atan2(e.forward.x, -e.forward.z) - a;
+      if (this.quiet) { const half = Math.acos(PATROL.cone), reach = (world.watch.patrolRange() / range) * R; c.beginPath(); c.moveTo(x, y); c.arc(x, y, reach, h - half - Math.PI / 2, h + half - Math.PI / 2); c.closePath(); c.fillStyle = e.sees ? 'rgba(255,90,60,0.4)' : 'rgba(255,122,92,0.2)'; c.fill(); }
       c.save(); c.translate(x, y); c.rotate(h); c.beginPath(); c.moveTo(0, -7); c.lineTo(4.5, 5); c.lineTo(-4.5, 5); c.closePath();
       c.fillStyle = e === p.target ? AMBER : FOE; c.fill(); c.restore();
     }
     if (world.ward?.alive) { const [x, y] = map(world.ward.pos.x, world.ward.pos.z); c.fillStyle = '#8fd0ff'; c.beginPath(); c.arc(x, y, 4, 0, 7); c.fill(); }
+    if (world.wing) { const [x, y] = map(world.wing.pos.x, world.wing.pos.z); c.save(); c.translate(x, y); c.rotate(Math.atan2(world.wing.forward.x, -world.wing.forward.z) - a); c.beginPath(); c.moveTo(0, -6); c.lineTo(4, 5); c.lineTo(-4, 5); c.closePath(); c.fillStyle = ALLY; c.fill(); c.restore(); }
     for (const m of world.missiles) { const [x, y] = map(m.pos.x, m.pos.z); c.fillStyle = m.side === 'us' ? INK : (this.t * 8) % 2 < 1 ? '#ff3b2f' : '#fff'; c.beginPath(); c.arc(x, y, 2.4, 0, 7); c.fill(); }
     c.restore();
     this.stroke((g) => { g.moveTo(cx + R, cy); g.arc(cx, cy, R, 0, 7); }, DIM, 1.4);
@@ -353,7 +387,8 @@ export class Hud {
     if (!met) {
       if (s.goal === 'duel') return 'Shoot down Varg';
       if (s.goal === 'hold') return 'Clear the sky';
-      const n = world.marksLeft(); return `${n} ${n === 1 ? 'target' : 'targets'} left, marked in amber`;
+      const n = world.marksLeft(); if (s.goal === 'scan') return `${n} ${n === 1 ? 'archive' : 'archives'} to read, marked in amber`;
+      return `${n} ${n === 1 ? 'target' : 'targets'} left, marked in amber`;
     }
     if (s.last || s.goal === 'hold') return 'Sky clear';
     return next ? `Checkpoint ${north(next.start)} north` : `Way out ${north(world.exit)} north`;
@@ -364,14 +399,14 @@ export class Hud {
     const say = (s, color = '#ff5a45') => blink && this.text(s, W / 2, y, { size: 22, color, align: 'center', bold: true });
     if (alerts.missile) {
       say('MISSILE');
-      this.text(alerts.missileRange < 2400 ? `Turn hard and press ${alerts.simple ? 'SPACE' : 'R'} for flares` : `${km(alerts.missileRange)} out`, W / 2, y + 24, { size: 13, color: '#ffb3a5', align: 'center' });
+      this.text(alerts.missileRange < 2400 ? `Turn hard and press ${alerts.pad ? this.pad.label('flare') : alerts.simple ? 'SPACE' : 'R'} for flares` : `${km(alerts.missileRange)} out`, W / 2, y + 24, { size: 13, color: '#ffb3a5', align: 'center' });
     } else if (alerts.pullUp) say('PULL UP');
     else if (world.outside > 0) {
       say('LEAVING MISSION AREA', AMBER);
       const back = this.returnHint(world);
       this.text(`${back} within ${Math.ceil(20 - world.outside)} s`, W / 2, y + 24, { size: 14, color: AMBER, align: 'center' });
     } else if (world.player.stalled) say('STALL', AMBER);
-    else if (alerts.simple && world.kills < 3 && world.player.lock >= 1) this.text('Locked. Right click to fire', W / 2, y + 24, { size: 14, color: INK, align: 'center' });
+    else if (alerts.simple && !this.quiet && world.kills < 3 && world.player.lock >= 1) this.text(`Locked. ${alerts.pad ? this.pad.label('missile') : 'Right click'} to fire`, W / 2, y + 24, { size: 14, color: INK, align: 'center' });
     else if (alerts.tracking) { say('SAM TRACKING', AMBER); this.text('Drop below the ridgeline', W / 2, y + 24, { size: 13, color: AMBER, align: 'center' }); }
   }
 
@@ -393,14 +428,14 @@ export class Hud {
     });
   }
 
-  banner(dt) {
+  banner(dt, down = 0) {
     const b = this.toast;
     if (!b) return;
     b.t -= dt;
     if (b.t <= 0) { this.toast = null; return; }
     const c = this.c; c.globalAlpha = Math.min(1, b.t, (5 - b.t) * 4);
-    this.text(b.title, this.W / 2, 108, { size: 34, align: 'center', bold: true, mono: false, color: '#fff' });
-    this.text(b.sub, this.W / 2, 140, { size: 14, align: 'center', mono: false, color: '#e6efe9' });
+    this.text(b.title, this.W / 2, 108 + down, { size: 34, align: 'center', bold: true, mono: false, color: '#fff' });
+    this.text(b.sub, this.W / 2, 140 + down, { size: 14, align: 'center', mono: false, color: '#e6efe9' });
     c.globalAlpha = 1;
   }
 

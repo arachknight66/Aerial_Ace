@@ -8,20 +8,23 @@ import { MAP, setMap, valleyCenter } from './terrain.js';
 //   hold      all waves have come and none is left
 //   duel      the ace is down
 //   escort    the friendly aircraft is alive when it crosses the line
+//   scan      every archive with `mark` has been read from the air, then reach the next sector
+// A `stealth` mission runs by the rules in stealth.js: nobody shoots until an alarm, and
+// `patrols` walk a stretch of valley, between two distances, without knowing you are there.
 // Fighter waves start at a distance (`at`) or, for hold and duel, at a time (`t`).
 
 const river = (s, off = 0) => ({ s, off }); // metres from the river
 const pad = (ds, dx) => ({ ds, dx }); // metres from the runway
-const L = 'LANTERN', V = 'VARG', S = 'DR SAND', H = 'HALCYON';
+const L = 'LANTERN', V = 'VARG', S = 'DR SAND', H = 'HALCYON', A = 'ASH';
 
 export const MISSIONS = [
   {
     id: 'feet-wet', map: 'coast', title: 'Feet Wet', when: 'Karsk Coast, 05:40',
     objective: 'Fly the whole corridor, coast to coast. Shoot down the pilot who guards the far end.',
     brief: [
-      'Eleven pilots have flown this coast since spring. None came back, and none were outflown. Each was met at the right place, at the right height, by a fighter that was already waiting.',
+      'Eleven pilots have flown this coast since spring, each of them alone. None came back, and none were outflown. Each was met at the right place, at the right height, by a fighter that was already waiting.',
       'You are the twelfth. Your jet carries a recorder. Cross fifty-six kilometres of Directorate airspace and bring it out the other side.',
-      'Your controller is Lantern. Your call sign is Ember. There is nobody else.',
+      'Your call sign is Ember and your controller is Lantern. This time somebody flies beside you: call sign Ash. One body is easy to predict and two can be solved. Nobody has ever solved three.',
     ],
     won: 'Feet wet. You made it.',
     outro: [
@@ -30,7 +33,7 @@ export const MISSIONS = [
     ],
     sectors: [
       { name: 'Feet Wet', start: 0, brief: 'Cross the coast. Two fighters are on patrol.',
-        radio: [[1, L, 'Ember, Lantern. You are alone from here to the north shore. Fifty-six kilometres.'], [8, L, 'Two contacts off the coast. They have seen you. Weapons free.']],
+        radio: [[1, L, 'Ember, Ash, Lantern. No other help from here to the north shore. Fifty-six kilometres.'], [6, A, 'Ash, on your right. You pick the fights, I will watch your tail.'], [12, L, 'Two contacts off the coast. They have seen you. Weapons free.']],
         fighters: [{ at: 900, ahead: 5200, count: 2, alt: 900 }], ground: [] },
       { name: 'The River Gate', start: 9000, brief: 'A radar station feeds the missile sites here. Destroy it, or stay low in the valley.',
         radio: [[1, L, 'You are inside their missile belt. Fly below the ridgeline and they lose you.'], [9, L, 'Kill the radar station and every launcher in this sector goes blind.']],
@@ -109,7 +112,7 @@ export const MISSIONS = [
       'Three corvettes in the outer fjord, one cruiser beyond the town. Sink them all.',
     ],
     won: 'The fjord is open.',
-    outro: ['Four ships are on the bottom and the ice is closing over them. The transport leaves tonight, slow, unarmed and with you beside it.', 'Halcyon will have noticed. Everything you do teaches it something about you.'],
+    outro: ['Four ships are on the bottom and the ice is closing over them. The transport leaves tonight, slow, unarmed and with you and Ash beside it.', 'Halcyon will have noticed. Everything you do teaches it something about you.'],
     sectors: [
       { name: 'The Mouth', start: 0, brief: 'Enter the fjord low. Two fighters circle the headland.',
         radio: [[1, L, 'Snow, low cloud and four warships. Stay near the water.'], [9, L, 'Two above the headland.']],
@@ -139,7 +142,7 @@ export const MISSIONS = [
     won: 'She is out.',
     outro: [
       'Dr Sand slept for eleven hours and then asked for a blackboard.',
-      'Halcyon runs in one building, under a dome in the middle of Vardholm. It can predict every pilot who wants to survive. She thinks that is its only assumption, and she thinks she can show you what lies outside it.',
+      'Halcyon runs in one building, under a dome in the middle of Vardholm. It can predict every pilot who wants to survive. She thinks that is its only assumption. To be sure, she has to read what it has written about you.',
     ],
     sectors: [
       { name: 'Slow Company', start: 2400, goal: 'escort', brief: 'Stay with Heron Two. Two fighters are coming for it.', ward: true,
@@ -155,10 +158,51 @@ export const MISSIONS = [
     ],
   },
   {
+    id: 'unobserved', map: 'desert', hour: 'night', stealth: true, title: 'Unobserved', when: 'Tamarisk Basin, 02:10, moonlight',
+    objective: 'Read the three archives in the canyon and leave the basin without being seen.',
+    brief: [
+      'Halcyon keeps three copies of what it knows about you, in archives buried under the Tamarisk Basin. Dr Sand needs to read them before anyone goes near the dome. Fly close to each mast with it ahead of you, and the recorder does the rest.',
+      'A forecast is only as good as its last observation. After that the uncertainty grows, until you could be anywhere. So give it nothing. If the visit is noticed they will change the model, and the night was for nothing.',
+      'Stay under a hundred and fifty metres and radar loses you in the ground. Keep out of the searchlights, stay behind the patrols, and leave the afterburner alone. Their guns are quiet until somebody is sure.',
+    ],
+    won: 'Nobody was here.',
+    outro: [
+      'The Directorate\'s log for that night has one entry for the Tamarisk Basin. Wind, light, from the west.',
+      'Dr Sand read what Halcyon had written about you. It was very long, she said, and very accurate, and it was about somebody who wanted to live. She has started on a proof.',
+    ],
+    sectors: [
+      { name: 'Moonset Road', start: 0, brief: 'Follow the wadi, low and without afterburner. One radar, one patrol.',
+        radio: [[1, L, 'Radio discipline from here. You are two shadows and I never saw you.'], [7, A, 'Weapons cold. I will stay in your shadow until somebody shouts.'], [15, L, 'Radar ahead on the right. Stay under one-fifty and it sees only sand.']],
+        fighters: [], patrols: [{ s: [5200, 8000], off: 500, alt: 620, count: 1 }],
+        ground: [{ kind: 'radar', ...river(5000, 900) }, { kind: 'lamp', ...river(6600, -600), face: 2.4, swing: 0.9 }] },
+      { name: 'Three Archives', start: 8200, goal: 'scan', brief: 'Pass near each amber mast with it ahead of you. Two seconds is enough.',
+        radio: [[1, S, 'The masts are the archives. They were built to listen, so please do not shoot at them. It would not help.'], [13, S, 'It cannot be surprised by you. It can only be uninformed. Those are different things and tonight you are the second one.']],
+        done: [[S, 'That is all of it. Three copies, and they agree. Do not let them know that I know.'], [L, 'North, quietly.']],
+        fighters: [], patrols: [{ s: [12600, 15600], off: 150, alt: 520, count: 1 }, { s: [17300, 20200], off: -150, alt: 520, count: 1 }],
+        ground: [
+          { kind: 'archive', mark: true, ...river(11600, 240) }, { kind: 'lamp', ...river(12700, -260), face: 3.0, swing: 0.9 }, { kind: 'radar', ...river(13900, 620) },
+          { kind: 'archive', mark: true, ...river(16200, -260) }, { kind: 'lamp', ...river(17300, 270), face: 3.3, swing: 0.9 }, { kind: 'sam', ...river(18300, 950) },
+          { kind: 'archive', mark: true, ...river(20800, 250) }, { kind: 'radar', ...river(21900, -640) }, { kind: 'aaa', ...river(20300, -240) },
+        ] },
+      { name: 'Sleeping Field', start: 23500, brief: 'The airstrip, with its crews asleep. Go round the lights or between them.',
+        radio: [[2, L, 'That is the strip you burned. They rebuilt it, and they added lights.'], [12, A, 'Eight pilots in those huts, all dreaming. Let us leave it that way.']],
+        fighters: [], patrols: [{ s: [26000, 31500], off: -900, alt: 560, count: 2 }],
+        ground: [
+          { kind: 'lamp', ...pad(-1350, -480), face: 3.6, swing: 1 }, { kind: 'lamp', ...pad(1350, -480), face: 2.6, swing: 1 }, { kind: 'lamp', ...river(28200, -1500), face: 2.7, swing: 0.9 }, { kind: 'radar', ...pad(200, 620) },
+          { kind: 'aaa', ...pad(0, 520) }, { kind: 'sam', ...pad(400, -560) }, { kind: 'hangar', ...pad(-420, 330) }, { kind: 'hangar', ...pad(-240, 330) }, { kind: 'tank', ...pad(420, 350) },
+          { kind: 'parked', ...pad(100, 210) }, { kind: 'parked', ...pad(170, 210) }, { kind: 'parked', ...pad(240, 210) },
+        ] },
+      { name: 'Before Dawn', start: 33500, brief: 'The last canyon. Two lights, one radar and a patrol going your way.',
+        radio: [[1, L, 'Border in twelve kilometres. Nobody has said a word about you all night.'], [16, V, 'Tower, this is Varg. The dust over the wadi is wrong. No. Log it as wind.']],
+        fighters: [], patrols: [{ s: [37000, 41000], off: 0, alt: 540, count: 1 }],
+        ground: [{ kind: 'lamp', ...river(36400, 280), face: 3.5, swing: 0.9 }, { kind: 'radar', ...river(38600, -760) }, { kind: 'lamp', ...river(41200, -300), face: 2.8, swing: 0.9 }, { kind: 'sam', ...river(39800, -900) }] },
+    ],
+  },
+  {
     id: 'oracle', map: 'capital', title: 'The Oracle', when: 'Vardholm, 19:05',
     objective: 'Break through the defence belt and destroy the Halcyon dome in the city.',
     brief: [
-      'Two proofs were on Dr Sand\'s blackboard. The first says that every pilot who wants to live flies a path of least action, and Halcyon can compute it. The second says that a system which predicts you by what you want cannot predict you once you stop wanting it.',
+      'Dr Sand read all three copies in one night. In the morning two proofs were on her blackboard. The first says that every pilot who wants to live flies a path of least action, and Halcyon can compute it. The second says that a system which predicts you by what you want cannot predict you once you stop wanting it.',
       'Below them she wrote: so do something beautiful and pointless.',
       'The dome is on the east bank in the middle of Vardholm. Two relays feed it. Kill all three. The city is lit and full of people, so put your shots where they belong.',
     ],
@@ -185,7 +229,7 @@ export const MISSIONS = [
           { kind: 'aaa', ...river(29900, -360) }, { kind: 'aaa', ...river(32700, -360) }, { kind: 'aaa', ...river(33700, 900) }, { kind: 'sam', ...river(35600, 700) },
         ] },
       { name: 'The Long Way Round', start: 37500, brief: 'Out through the northern hills. Three fighters in pursuit.',
-        radio: [[2, V, 'You have broken the only thing in this country that understood you.'], [10, V, 'Come back to the coast, Ember. Where we started. I will be alone.']],
+        radio: [[2, V, 'You have broken the only thing in this country that understood you.'], [10, V, 'Come back to the coast, Ember. Where we started. Bring your friend. I will be alone.']],
         fighters: [{ at: 38500, ahead: 5400, count: 3, alt: 1500 }], ground: [{ kind: 'sam', ...river(42500, 900) }, { kind: 'aaa', ...river(45000, -260) }] },
     ],
   },
@@ -209,8 +253,8 @@ export const MISSIONS = [
         done: [[L, 'Sky is clear. Wait. One more, alone, from the north.']],
         fighters: [{ t: 4, ahead: 5200, count: 2, alt: 1400 }, { t: 14, ahead: 5400, count: 3, alt: 1700 }],
         ground: [{ kind: 'aaa', ...pad(-1300, -420) }, { kind: 'aaa', ...pad(1300, 430) }, { kind: 'sam', ...pad(-300, -540) }, { kind: 'parked', ...pad(120, 210) }, { kind: 'parked', ...pad(180, 210) }] },
-      { name: 'Varg', start: 26000, goal: 'duel', last: 4, brief: 'One pilot. No Halcyon, no wingmen, no missiles from the ground.',
-        radio: [[2, V, 'Good evening, Ember.'], [9, V, 'It told me every time where you would be. I never once believed it. I came anyway, to see.'], [24, V, 'There. That turn. It would have cost you everything to be wrong, and you made it.']],
+      { name: 'Varg', start: 26000, goal: 'duel', last: 4, brief: 'One pilot. No Halcyon, no flight behind Varg, no missiles from the ground.',
+        radio: [[2, V, 'Good evening, Ember. And Ash. Two of you. Good, it was never a fair problem.'], [11, V, 'It told me every time where you would be. I never once believed it. I came anyway, to see.'], [24, V, 'There. That turn. It would have cost you everything to be wrong, and you made it.']],
         done: [[V, 'No calculation for that. Good.'], [L, 'Ember, Lantern. It is over. Come home by any route you like.']],
         fighters: [{ t: 3, ahead: 5000, count: 1, alt: 1700, ace: true }], ground: [] },
     ],

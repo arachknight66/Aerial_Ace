@@ -82,6 +82,8 @@ export class Sound {
     else if (type === 'dry' || type === 'nolock' || type === 'refused') this.tone(170, 0.09, 0.08);
     else if (type === 'kill' && e.points) { this.tone(660, 0.09, 0.06, 'triangle'); this.tone(990, 0.16, 0.06, 'triangle', 0.09); }
     else if (type === 'radio') { this.burst({ freq: 2600, end: 1800, dur: 0.1, gain: 0.1, type: 'bandpass' }); this.tone(1050, 0.05, 0.025, 'sine', 0.08); }
+    else if (type === 'alarm') for (let i = 0; i < 3; i++) { this.tone(440, 0.28, 0.09, 'sawtooth', i * 0.62); this.tone(620, 0.28, 0.09, 'sawtooth', i * 0.62 + 0.31); }
+    else if (type === 'scanned' || type === 'allClear') { this.tone(740, 0.08, 0.05, 'sine'); this.tone(1110, 0.2, 0.05, 'sine', 0.1); }
     else if (type === 'resupply' || type === 'won' || type === 'goal') [523, 659, 784].forEach((f, i) => this.tone(f, 0.16, 0.05, 'triangle', i * 0.1));
   }
 
@@ -101,6 +103,8 @@ export class Sound {
     if (this.beepAt <= 0 && p.alive) {
       if (alerts.missile) { const near = Math.min(1, alerts.missileRange / 2500); this.tone(1500, 0.05, 0.075); this.beepAt = 0.09 + near * 0.16; }
       else if (alerts.pullUp) { this.tone(620, 0.12, 0.09, 'sawtooth'); this.tone(820, 0.14, 0.09, 'sawtooth', 0.13); this.beepAt = 0.5; }
+      else if (world.watch?.rate > 0 && !world.watch.alarm) { const x = world.watch.exposure; this.tone(420 + 900 * x, 0.05, 0.03 + 0.04 * x, 'triangle'); this.beepAt = 0.5 - 0.4 * x; } // somebody is looking at you
+      else if (world.watch?.reading) { this.tone(1300, 0.03, 0.03, 'sine'); this.beepAt = 0.12; }
       else if (alerts.tracking) { this.tone(780, 0.07, 0.04); this.beepAt = 0.42; }
       else if (p.lock >= 1) { this.tone(1120, 0.1, 0.028, 'triangle'); this.beepAt = 0.1; }
       else if (p.lock > 0.05) { this.tone(900, 0.04, 0.03, 'triangle'); this.beepAt = 0.2; }

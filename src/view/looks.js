@@ -30,5 +30,7 @@ export const LOOKS = {
 /** Other hours a mission may ask for, laid over the map's own light. */
 export const HOURS = {
   evening: { light: [{ t: 0, elevation: 9, fog: 7e-5 }, { t: 0.6, elevation: 5, fog: 7e-5 }, { t: 1, elevation: 3, fog: 6e-5 }], azimuth: -64, lit: 0.6 },
+  // The moon is a second, very dim sun: same air, same scattering. `dim` scales its light and tints it the way dark-adapted eyes do.
+  night: { light: [{ t: 0, elevation: 24, fog: 4.5e-5 }, { t: 0.5, elevation: 31, fog: 5e-5 }, { t: 1, elevation: 26, fog: 5e-5 }], azimuth: 32, lit: 0.42, cover: -0.12, dim: 0.11 },
   sunset: { light: [{ t: 0, elevation: 7, fog: 5.5e-5 }, { t: 0.45, elevation: 4.5, fog: 6e-5 }, { t: 1, elevation: 3, fog: 6e-5 }], azimuth: -100, lit: 0.6, cover: 0.05 },
 };
