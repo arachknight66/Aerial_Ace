@@ -1,0 +1,49 @@
+# Builds the Linux and Windows downloads and publishes them on the Releases page.
+# Run it from the Actions tab, or push a tag such as v1.0.0. The version comes from package.json.
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Check the version
+        run: |
+          tag="v$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match $tag in package.json"; exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = branch ] && [ "$GITHUB_REF_NAME" != "${{ github.event.repository.default_branch }}" ]; then
+            echo "::error::Releases are built from the default branch only"; exit 1
+          fi
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "::error::$tag is already released. Raise the version in package.json first"; exit 1
+          fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
+      - run: npm ci
+      - run: npm test
+      - run: npm run package
+
+      - name: Publish
+        run: |
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Aerial Ace ${TAG#v}" \
+            --notes-file .github/release-notes.md \
+            release/aerial-ace-linux-x64.tar.gz release/aerial-ace-windows-x64.zip

@@ -10,10 +10,10 @@ predicts you and Varg, the pilot who never needed it.
 ## Play
 
 The desktop version runs on 64-bit Linux and Windows, with no install and no network.
-Build both downloads with `npm install && npm run package`, then:
+Get it from the [Releases page](https://github.com/arachknight66/Aerial_Ace/releases/latest), then:
 
-- **Linux:** unpack `release/aerial-ace-linux-x64.tar.gz` and run `./aerial-ace` inside the folder.
-- **Windows:** unzip `release/aerial-ace-windows-x64.zip` and open `Aerial Ace.exe`. It is not
+- **Linux:** unpack `aerial-ace-linux-x64.tar.gz` and run `./aerial-ace` inside the folder.
+- **Windows:** unzip `aerial-ace-windows-x64.zip` and open `Aerial Ace.exe`. It is not
   code-signed, so SmartScreen may ask you to confirm the first time.
 
 It starts full screen; F11 switches to a window. The same game is also a single web page,
@@ -153,6 +153,9 @@ npm test             # physics, weapons, and a bot that flies the whole campaign
 node tests/smoke.cjs # drives the built game in Chromium offline (needs Playwright)
 node tests/smoke-pad.cjs # the same with nothing but a simulated controller
 ```
+
+To publish a new version, raise `version` in `package.json`, update `.github/release-notes.md`, and run the **Release**
+workflow from the Actions tab. It tests, builds and uploads both downloads.
 
 `src/sim` is the game itself, with no rendering or DOM. `src/view` draws it with
 three.js, `src/ui` handles input, sound and the HUD. Balance is in `src/sim/config.js`,
