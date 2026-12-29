@@ -1,14 +1,13 @@
 import * as THREE from 'three';
 import { aerialMaterial, shared, SKY_FN, SSR_FN } from './atmosphere.js';
 import { solveSky } from './sky.js';
-import { buildCities } from './city.js';
 import { surfaces, TRIPLANAR } from './pbr.js';
 import { Ocean } from './ocean.js';
 import { Wake } from './wake.js';
 import { Foliage } from './foliage.js';
 import { LOOKS, HOURS } from './looks.js';
 import { Air } from './air.js';
-import { heightAt, noise, smoothstep, valleyCenter, AIRFIELD, CORRIDOR_END, MAP, TOWNS, TOWN_HALF } from '../sim/terrain.js';
+import { heightAt, noise, smoothstep, valleyCenter, AIRFIELD, CLEARED, CORRIDOR_END, MAP } from '../sim/terrain.js';
 import { flowAt } from '../sim/erosion.js';
 
 const TILE = 2000;
@@ -42,7 +41,6 @@ function groundColor(x, z, h, ny) {
   col.lerp(PAL.darkRock, 1 - smoothstep(0.62, 0.84, ny + (n2 - 0.5) * 0.12));
   col.lerp(PAL.snow, smoothstep(SNOW[0], SNOW[1], h + ((n1 - 0.5) * 420 + (n2 - 0.5) * 120) * Math.min(1, SNOW[0] / 500 + 0.2)) * smoothstep(0.55, 0.78, ny));
   if (h > 14) col.lerp(PAL.gravel, smoothstep(0.55, 0.95, flowAt(x, z)) * 0.5); // stream beds the rain cut
-  for (const t of TOWNS) col.lerp(PAL.concrete, 0.5 * (1 - smoothstep(-30, 90, Math.max(Math.abs(x - t.x), Math.abs(z + t.s)) - TOWN_HALF)));
   for (const q of MAP.clear ?? []) col.lerp(PAL.concrete, 0.6 * (1 - smoothstep(q.r - 20, q.r + 20, Math.hypot(x - valleyCenter(q.s) - q.off, z + q.s))));
   const px = Math.abs(x - AIRFIELD.x - 900), ps = Math.abs(-z - AIRFIELD.s);
   if (px < AIRFIELD.halfWidth && ps < AIRFIELD.halfLength) col.lerp(PAL.concrete, 0.45);
@@ -112,7 +110,7 @@ function groundMaterial() {
 }
 
 /** Flat paving with joints, stains and rain puddles that mirror the screen; `map` adds paint. */
-/** Concrete and asphalt. `wet` is how much rain is left on it: airfields are swept dry, towns keep a few dull puddles. */
+/** Concrete and asphalt. `wet` is how much rain is left on it: airfields are swept dry. */
 function pavingMaterial({ wet = 0.5, ...options } = {}) {
   return aerialMaterial(new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, polygonOffset: true, ...options }), {
     uniforms: { uPave: { value: surfaces().concrete }, uWet: { value: wet } },
@@ -143,7 +141,7 @@ export class Environment {
     this.sun = new THREE.DirectionalLight(0xffffff, 3);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(1024, 1024);
-    Object.assign(this.sun.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 120 });
+    Object.assign(this.sun.shadow.camera, { left: -13, right: 13, top: 13, bottom: -13, near: 1, far: 120 });
     this.sun.shadow.bias = -0.0008; this.sun.shadow.normalBias = 0.06;
     this.fill = new THREE.HemisphereLight(0xffffff, 0x57503f, 1);
     scene.add(this.sun, this.sun.target, this.fill);
@@ -204,19 +202,20 @@ export class Environment {
     this.setQuality(quality);
   }
 
-  /** Rebuild whatever belongs to a place: colours, light, runway, towns, shoreline, trees. */
+  /** Rebuild whatever belongs to a place: colours, light, runway, shoreline, trees. */
   setMap(hour) {
     const look = { ...LOOKS[MAP.id], ...HOURS[hour] }, moved = this.mapId !== MAP.id;
     this.look = look; shared.uCover.value = look.cover; shared.uLit.value = look.lit;
     this.solvedAt = this.envAt = null; this.air.set(look.air);
+    const felled = CLEARED.join(); if (!moved && felled !== this.felled) this.clearTiles(); // another mission, other clearings
+    this.felled = felled;
     if (!moved) return;
     this.mapId = MAP.id; SNOW = look.snow;
     for (const [k, hex] of Object.entries(look.ground)) PAL[k] = C(hex);
-    this.place?.traverse((o) => { if (!o.isMesh) return; o.geometry.dispose(); o.material.map?.dispose(); if (o.material !== this.place.userData.walls) o.material.dispose(); });
+    this.place?.traverse((o) => { if (!o.isMesh) return; o.geometry.dispose(); o.material.map?.dispose(); o.material.dispose(); });
     if (this.place) this.scene.remove(this.place);
     this.place = new THREE.Group(); this.scene.add(this.place);
     if (AIRFIELD.s > 0) this.buildAirfield();
-    this.place.userData.walls = buildCities(this.place, pavingMaterial);
     this.ocean?.reshore(); this.wake?.forget(); if (this.foliage) this.foliage.look = look.trees;
     this.clearTiles(); this.showWater();
   }
@@ -266,7 +265,7 @@ export class Environment {
     for (const y of [20, 1968]) for (let x = 6; x < 60; x += 8) c.fillRect(x, y, 4, 60);
     c.fillRect(2, 0, 1.5, 2048); c.fillRect(60.5, 0, 1.5, 2048);
     const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
-    const strip = new THREE.Mesh(new THREE.PlaneGeometry(70, 2600).rotateX(-Math.PI / 2), pavingMaterial({ wet: 0, map: tex, polygonOffsetFactor: -4, polygonOffsetUnits: -40 }));
+    const strip = new THREE.Mesh(new THREE.PlaneGeometry(45, 2600).rotateX(-Math.PI / 2), pavingMaterial({ wet: 0, map: tex, polygonOffsetFactor: -4, polygonOffsetUnits: -40 }));
     strip.position.set(AIRFIELD.x + 900, AIRFIELD.height + 0.6, -AIRFIELD.s);
     const apron = new THREE.Mesh(new THREE.PlaneGeometry(230, 1300).rotateX(-Math.PI / 2), pavingMaterial({ wet: 0, color: 0x5e5e60, polygonOffsetFactor: -3, polygonOffsetUnits: -30 }));
     apron.position.set(AIRFIELD.x + 900 + 260, AIRFIELD.height + 0.5, -AIRFIELD.s);

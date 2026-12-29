@@ -109,14 +109,14 @@ export class Pilot {
   }
 
   /** Who might be behind us. */
-  hunters() { const { player, wing } = this.world; return wing?.out <= 0 ? [player, wing] : [player]; }
+  hunters() { const { player, wing } = this.world; return wing?.alive ? [player, wing] : [player]; }
   mayLaunch() { return this.world.enemyMayLaunch(this.prey); }
   launch() { this.lock = -3; this.world.launch(this.ac, this.prey, this.missile); }
 
   /** Whom to hunt. With a transport to kill, every second pilot goes for it, unless the player is on them. A wingman on our tail comes first. */
   get prey() {
     const { world } = this;
-    if (this.onWing && world.wing?.out <= 0) return world.wing;
+    if (this.onWing && world.wing?.alive) return world.wing;
     return world.ward?.alive && (this.slot % 2 === 0 || !world.player.alive) ? world.ward : world.player;
   }
 
@@ -137,11 +137,11 @@ export class Pilot {
     this.choose(hunted);
   }
 
-  /** Turn on the wingman when it is the one hunting us, and stay on it until the player is clearly the nearer danger. */
+  /** Every second pilot goes for the wingman, and so does anybody the wingman is hunting, until the player is clearly the nearer danger. */
   pickWing() {
     const { ac, world } = this, w = world.wing, p = world.player;
-    if (!w || w.out > 0 || this.ace || w.pilot.quarry !== ac) { this.onWing = false; return; }
-    this.onWing = w.pos.distanceTo(ac.pos) < Math.min(2800, p.pos.distanceTo(ac.pos) * (this.onWing ? 1.3 : 0.85));
+    if (!w?.alive || this.ace || (w.pilot.quarry !== ac && (this.slot % 2 === 0 || world.ward?.alive))) { this.onWing = false; return; }
+    this.onWing = w.pos.distanceTo(ac.pos) < Math.min(3500, p.pos.distanceTo(ac.pos) * (this.onWing ? 1.4 : 1.1));
   }
 
   /** Predict the player twice, fly every manoeuvre against both, keep the best. */

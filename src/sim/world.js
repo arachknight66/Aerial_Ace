@@ -4,7 +4,7 @@ import { Pilot } from './pilot.js';
 import { Wingman } from './wingman.js';
 import { Watch, beatPoint } from './stealth.js';
 import { leadPoint, closestApproach, proportionalNavigation, MUZZLE } from './ballistics.js';
-import { surfaceAt, lineOfSight, valleyCenter, setMap, CORRIDOR_END } from './terrain.js';
+import { surfaceAt, lineOfSight, valleyCenter, setMap, CORRIDOR_END, CLEARED } from './terrain.js';
 import { Maneuver } from './maneuver.js';
 import { steerToward } from './autopilot.js';
 import { overWater, skim } from './water.js';
@@ -26,6 +26,7 @@ export class World {
     this.missionIndex = mission; this.hour = hour; this.from = from; this.mission = mode === 'campaign' ? openMission(mission) : null;
     if (this.mission) this.hour = this.mission.hour; else if (map) setMap(map);
     this.sectors = this.mission?.sectors ?? []; this.exit = this.mission?.exit ?? CORRIDOR_END;
+    CLEARED.length = 0; for (const sector of this.sectors) for (const g of sector.ground) { const at = place(g); CLEARED.push([at.x, -at.s]); }
     this.ward = null; this.goalAt = null; this.wardCool = 7;
     this.listeners = [];
     this.time = 0; this.score = score; this.kills = kills;
@@ -64,27 +65,24 @@ export class World {
     this.player = p;
   }
 
-  /** Ash, on your right. Never lost for good: a bad hit only takes them out of the fight for a while. */
+  /** Ash. Can be shot down like anybody else, and is then gone until the next mission or a retry from a checkpoint. */
   spawnWing() {
     const p = this.player, pos = p.pos.clone(); pos.x += 58; pos.z -= 34; pos.y = Math.max(pos.y, surfaceAt(pos.x, pos.z) + 60);
     const w = new Aircraft({ pos, speed: p.speed });
-    Object.assign(w, { id: nextId++, kind: 'wingman', side: 'us', name: 'ASH', alive: true, hp: WING.hp, maxHp: WING.hp, radius: 7, gunTimer: 0, out: 0, sinceHit: 99, kills: 0, danger: 4 });
+    Object.assign(w, { id: nextId++, kind: 'wingman', side: 'us', name: 'ASH', alive: true, hp: WING.hp, maxHp: WING.hp, radius: 6, gunTimer: 0, dying: 0, kills: 0, danger: 4 });
     w.pilot = new Wingman(w, this); this.wing = w;
   }
 
   stepWing(dt) {
-    const w = this.wing, p = this.player; if (!w) return;
-    w.sinceHit += dt; w.danger -= dt;
-    if (w.out > 0) {
-      w.out -= dt;
-      if (w.out <= 0) { w.out = 0; w.hp = WING.back; w.pilot.say('back', true); }
-    } else if (w.sinceHit > WING.regenDelay) w.hp = Math.min(WING.hp, w.hp + WING.regenRate * dt);
+    const w = this.wing, p = this.player; if (!w || w.gone) return;
+    if (!w.alive) { this.wreck(w, dt); return; }
+    w.danger -= dt;
     w.pilot.step(dt); w.step(dt);
     const floor = surfaceAt(w.pos.x, w.pos.z) + 9; // Ash knows this ground better than the autopilot does
     if (w.pos.y < floor) { w.pos.y = floor; w.vel.y = Math.max(w.vel.y, 12); }
     const far = a.subVectors(w.pos, p.pos).length();
-    if (far > 7500 || (far > 3200 && !w.pilot.quarry && a.dot(p.forward) < 0)) { // hopelessly behind: rejoin out of sight
-      w.pos.copy(p.pos).addScaledVector(a.copy(p.vel).setY(0).normalize(), -1300); w.pos.y = Math.max(w.pos.y, surfaceAt(w.pos.x, w.pos.z)) + 250;
+    if (far > 7500 || (far > 1500 && !w.pilot.quarry && !w.pilot.threat && a.dot(p.forward) < 0.3 * far)) { // left behind and out of sight: rejoin abreast, just outside the view
+      a.copy(p.vel).setY(0).normalize(); w.pos.copy(p.pos).addScaledVector(a, 350); w.pos.x += -a.z * 900 * w.pilot.side; w.pos.z += a.x * 900 * w.pilot.side; w.pos.y = Math.max(w.pos.y, surfaceAt(w.pos.x, w.pos.z)) + 120;
       w.vel.copy(p.vel); w.quat.copy(p.quat); w.updateAxes(); w.moved = true; // the vapour trail must not stretch across the sky
     }
   }
@@ -263,21 +261,11 @@ export class World {
       entity.sinceHit = 0;
     }
     if (entity === this.ward) amount *= by === 'us' ? 0.2 : this.diff.damage * 0.8;
-    if (entity === this.wing) {
-      if (entity.out > 0) return;
-      amount *= this.diff.damage * 0.6; entity.sinceHit = 0;
-      if (entity.hp <= amount) { this.wingOut(); return; }
-    }
+    if (entity === this.wing) amount *= this.diff.damage * WING.frail; // the same guns and missiles, a slightly weaker jet
     if (by === 'wing' && entity.kind === 'ace') amount *= 0.3; // Varg is yours
     entity.hp -= amount;
     this.emit('hit', { entity, amount, by });
     if (entity.hp <= 0) this.kill(entity, by);
-  }
-
-  wingOut() {
-    const w = this.wing; w.hp = 1; w.out = WING.out; w.pilot.say('out', true);
-    for (const m of this.missiles) if (m.target === w) m.target = null;
-    this.emit('explosion', { pos: w.pos.clone(), size: 0.6 });
   }
 
   kill(entity, by) {
@@ -295,8 +283,15 @@ export class World {
       this.emit('playerDown', { by });
       return;
     }
+    if (entity === this.wing) {
+      entity.dying = 2.5 + this.rng() * 3; entity.spin = this.rng() < 0.5 ? -0.8 : 0.8;
+      this.emit('explosion', { pos: entity.pos.clone(), size: 0.9 });
+      entity.pilot.say('down', true); this.emit('wingDown', { by });
+      this.emit('radio', { who: 'LANTERN', text: 'Ash is down. Good chute, rescue is on the way. You are on your own, Ember.' });
+      return;
+    }
     if (entity.isGround) {
-      this.emit('explosion', { pos: entity.pos.clone(), size: entity.kind === 'tank' ? 3 : 1.8, ground: true });
+      this.emit('explosion', { pos: entity.pos.clone(), size: entity.kind === 'tank' ? 2.4 : 1.8, ground: true });
     } else {
       entity.dying = 1.2 + this.rng() * 2.6;
       entity.spin = (this.rng() - 0.5) * 2;
@@ -392,7 +387,7 @@ export class World {
     const p = this.player;
     if (input.trick) this.perform(input.trick);
     if (input.stopTrick) this.breakOff();
-    if (input.order) this.wing?.pilot.command();
+    if (input.order && this.wing?.alive) this.wing.pilot.command();
     if (p.trick) this.stepTrick(dt);
     p.step(dt);
     p.sinceHit += dt; p.flareCool -= dt;
@@ -457,7 +452,8 @@ export class World {
   stepEnemies(dt) {
     const p = this.player;
     const pressing = this.pickAttackers();
-    for (const e of this.enemies) if (e.alive && (e.kind === 'ace' || e.pilot.prey !== p) && !pressing.includes(e)) pressing.push(e);
+    let onAsh = 0; // Ash faces no more at once than you do
+    for (const e of this.enemies) if (e.alive && (e.kind === 'ace' || e.pilot.prey !== p) && !pressing.includes(e) && !(e.pilot.onWing && ++onAsh > this.diff.attackers)) pressing.push(e);
 
     for (const e of this.enemies) {
       if (e.alive) {
@@ -467,21 +463,23 @@ export class World {
         const d = e.pos.distanceTo(p.pos);
         if (p.alive && d < 13) { this.damage(e, 200, 'us'); this.damage(p, 60, 'collision'); }
         if (d > 13000 && e.kind !== 'ace' && !e.pilot.beat && !(this.ward?.alive && e.pos.distanceTo(this.ward.pos) < 13000)) { e.gone = true; e.alive = false; }
-      } else if (!e.gone) {
-        // Shot down: ballistic, tumbling and burning until it hits something.
-        e.dying -= dt;
-        e.controls.pitch = -0.1; e.controls.roll = e.spin; e.controls.burner = 0; e.controls.throttle = 0;
-        e.step(dt);
-        e.vel.y -= 14 * dt;
-        this.emit('burning', { entity: e, dt });
-        const surface = surfaceAt(e.pos.x, e.pos.z);
-        if (e.dying <= 0 || e.pos.y < surface + 4) {
-          e.gone = true;
-          this.emit('explosion', { pos: e.pos.clone(), size: 1.7, ground: e.pos.y < surface + 30 });
-        }
-      }
+      } else if (!e.gone) this.wreck(e, dt);
     }
     this.enemies = this.enemies.filter((e) => !e.gone);
+  }
+
+  /** Shot down: ballistic, tumbling and burning until it hits something. */
+  wreck(e, dt) {
+    e.dying -= dt;
+    e.controls.pitch = -0.1; e.controls.roll = e.spin; e.controls.burner = 0; e.controls.throttle = 0;
+    e.step(dt);
+    e.vel.y -= 14 * dt;
+    this.emit('burning', { entity: e, dt });
+    const surface = surfaceAt(e.pos.x, e.pos.z);
+    if (e.dying <= 0 || e.pos.y < surface + 4) {
+      e.gone = true;
+      this.emit('explosion', { pos: e.pos.clone(), size: 1.7, ground: e.pos.y < surface + 30 });
+    }
   }
 
   radarUp(sector) {
@@ -489,14 +487,15 @@ export class World {
   }
 
   stepGround(dt) {
-    const p = this.player;
     this.samTimer -= dt;
     const scan = this.samTimer <= 0;
     if (scan) this.samTimer = 0.2;
     this.samTracking = false;
     for (const g of this.ground) {
-      if (!g.alive || !p.alive || !g.spec.role) continue;
+      if (!g.alive || !this.player.alive || !g.spec.role) continue;
       if (this.watch && !this.watch.alarm) { g.lock = 0; continue; } // nobody has given the order to fire
+      const p = this.wing?.alive && this.wing.pos.distanceTo(g.pos) < this.player.pos.distanceTo(g.pos) * (g.foe === this.wing ? 1.15 : 0.85) ? this.wing : this.player; // whichever of you is nearer
+      if (g.foe !== p) { g.foe = p; g.lock = 0; g.sees = false; }
       const range = g.pos.distanceTo(p.pos);
       g.cool -= dt;
       if (range > g.spec.range) { g.lock = 0; g.sees = false; continue; }
@@ -507,8 +506,8 @@ export class World {
       }
       if (g.spec.role === 'missile') {
         g.lock = g.sees ? g.lock + dt : Math.max(0, g.lock - dt * 2);
-        if (g.lock > 0.3) this.samTracking = true;
-        if (g.lock > 2.6 && g.cool <= 0 && this.enemyMayLaunch()) {
+        if (g.lock > 0.3 && p === this.player) this.samTracking = true;
+        if (g.lock > 2.6 && g.cool <= 0 && this.enemyMayLaunch(p)) {
           g.lock = 0; g.cool = 9;
           this.launch(g, p, 'sam');
         }
@@ -586,7 +585,7 @@ export class World {
     for (const s of this.bullets) {
       s.life -= dt;
       s.vel.y -= G * dt;
-      const pool = s.side === 'us' ? targets : [p, this.ward, this.wing].filter((t) => t?.alive && !(t.out > 0));
+      const pool = s.side === 'us' ? targets : [p, this.ward, this.wing].filter((t) => t?.alive);
       for (const t of pool) {
         rel.subVectors(s.pos, t.pos);
         if (rel.lengthSq() > 4e4) continue; // more than 200 m away
@@ -610,6 +609,7 @@ export class World {
   resupply(full) {
     const p = this.player;
     p.hp = full ? PLAYER.hp : Math.min(PLAYER.hp, p.hp + 50);
+    const w = this.wing; if (w?.alive) { w.hp = full ? w.maxHp : Math.min(w.maxHp, w.hp + 50); w.pilot.flares = WING.flares; }
     p.gunAmmo = PLAYER.gunAmmo; p.missiles = PLAYER.missiles; p.flareCount = PLAYER.flares;
     this.emit('resupply');
   }
@@ -630,13 +630,13 @@ export class World {
       this.sector = now; this.sectorTime = 0; this.radioSent.clear(); this.spawnPatrols(now);
       if (this.watch) this.watch.alarms = 0;
       this.score += Math.round(500 * this.diff.score);
-      this.resupply(true); if (this.wing && !this.wing.out) this.wing.hp = WING.hp;
+      this.resupply(true);
       this.emit('sector', { index: now, sector: this.sectors[now] });
       if (this.ward) this.ward.hp = Math.min(this.ward.maxHp, this.ward.hp + 70);
     }
     const sector = this.sectors[this.sector];
     sector.radio.forEach(([t, who, text], i) => {
-      if (this.sectorTime > t && !this.radioSent.has(i)) { this.radioSent.add(i); this.emit('radio', { who, text }); }
+      if (this.sectorTime > t && !this.radioSent.has(i)) { this.radioSent.add(i); if (who !== 'ASH' || this.wing?.alive) this.emit('radio', { who, text }); }
     });
     sector.fighters.forEach((wave, i) => {
       const key = `${this.sector}:${i}`;
@@ -680,6 +680,7 @@ export class World {
     if (this.waveTimer > 0) return;
     this.wave++; this.waveTimer = 4;
     if (this.wave > 1) this.resupply(false);
+    if (this.wing?.gone) this.spawnWing(); // over open country a fresh jet comes up with every wave
     this.emit('wave', { wave: this.wave });
     this.spawnFighters({ count: Math.min(6, 1 + Math.ceil(this.wave / 1.5)), ahead: 5000, alt: 1300, ace: this.wave % 5 === 0 });
   }

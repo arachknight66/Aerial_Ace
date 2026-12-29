@@ -3,20 +3,19 @@
 // Progress along the mission corridor is s = -z (metres).
 
 import { erode, erosionAt } from './erosion.js';
-import { buildTown, roofAt, CELL, SIZE } from './town.js';
 import { MAPS } from './maps.js';
 
-export const TOWN_HALF = (CELL * SIZE) / 2;
-
 // The map in play. These are live bindings: every importer sees the change setMap makes.
-export let MAP, CORRIDOR_END, AIRFIELD, TOWNS;
+export let MAP, CORRIDOR_END, AIRFIELD;
+
+/** Where trees have been felled round ground targets: [x, z] pairs, set by the world. */
+export const CLEARED = [];
 
 /** Switch to another map. Cheap by itself; the first height asked for brings the rain, which is not. */
 export function setMap(id) {
   if (MAP?.id === id) return MAP;
   if (!MAPS[id]) throw new Error(`no map called ${id}`);
   MAP = { id, ...MAPS[id] }; CORRIDOR_END = MAP.length; AIRFIELD = MAP.airfield; weathered = false;
-  TOWNS = MAP.towns.map((t) => ({ ...t, x: t.off == null ? t.x : Math.round(valleyCenter(t.s)) + t.off, plan: buildTown(t.seed) }));
   return MAP;
 }
 
@@ -132,13 +131,13 @@ function form(x, z) {
   const pad = 1 - smoothstep(0, 420, Math.max(px, ps));
   h = lerp(h, AIRFIELD.height, pad);
 
-  let built = pad;
-  for (const t of TOWNS) {
-    if (Math.abs(s - t.s) > 1100) continue;
-    const g = 1 - smoothstep(0, 380, Math.max(Math.abs(x - t.x), Math.abs(s - t.s)) - TOWN_HALF);
-    h = lerp(h, t.height, g); built = Math.max(built, g);
+  let graded = pad;
+  for (const q of MAP.clear ?? []) { // levelled ground
+    if (Math.abs(s - q.s) > q.r + 260) continue;
+    const g = 1 - smoothstep(q.r, q.r + 240, Math.hypot(x - valleyCenter(q.s) - q.off, s - q.s));
+    h = lerp(h, q.height, g); graded = Math.max(graded, g);
   }
-  free = land * (1 - river) * (1 - built) * smoothstep(0, 0.12, rise);
+  free = land * (1 - river) * (1 - graded) * smoothstep(0, 0.12, rise);
   return lerp(-60, h, land);
 }
 let free = 0;
@@ -157,12 +156,8 @@ export function heightAt(x, z) {
   return free > 0 ? h + erosionAt(x, z) : h;
 }
 
-/** Whatever a falling aircraft meets first: ground, sea or a roof. */
+/** Whatever a falling aircraft meets first: ground or sea. */
 export function surfaceAt(x, z) {
-  for (const t of TOWNS) {
-    const dx = x - t.x, dz = z + t.s;
-    if (Math.abs(dx) < TOWN_HALF && Math.abs(dz) < TOWN_HALF) return t.height + roofAt(t.plan, dx, dz);
-  }
   return Math.max(0, heightAt(x, z));
 }
 

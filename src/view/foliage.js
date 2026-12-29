@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { heightAt, noise, valleyCenter, AIRFIELD, MAP, TOWNS, TOWN_HALF } from '../sim/terrain.js';
-import { CELL } from '../sim/town.js';
+import { heightAt, noise, valleyCenter, AIRFIELD, CLEARED, MAP } from '../sim/terrain.js';
 import { shared, SKY_FN } from './atmosphere.js';
 
 // Trees are grown, not modelled: a branching rule per species produces the mesh,
@@ -10,7 +9,6 @@ import { shared, SKY_FN } from './atmosphere.js';
 
 const NEAR = 320, CAP = 520, SPECIES = 4;
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
-const inPark = (t, x, z) => t.plan.cells[Math.floor((z + t.s + TOWN_HALF) / CELL)]?.[Math.floor((x - t.x + TOWN_HALF) / CELL)]?.kind === 'park';
 const seeded = (s) => () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
 
 /** Sheet with four cells: needle spray, leaf cluster, dark bark, birch bark. */
@@ -190,16 +188,15 @@ export class Foliage {
       if (i > count * L.density) break;
       const x = (tx + r()) * size, z = (tz + r()) * size, a = r(), b = r(), c = r(), e = r();
       const wood = noise(x / 640 + 50, z / 640) * 0.8 + noise(x / 130, z / 130 + 9) * 0.2, thin = wood < 0.47 + b * 0.05;
-      if (thin && a > 0.05 && !TOWNS.some((q) => Math.max(Math.abs(x - q.x), Math.abs(z + q.s)) < TOWN_HALF)) continue;
+      if (thin && a > 0.05) continue;
       if (Math.abs(x - AIRFIELD.x - 900) < AIRFIELD.halfWidth + 60 && Math.abs(-z - AIRFIELD.s) < AIRFIELD.halfLength + 60) continue;
-      const town = TOWNS.find((q) => Math.max(Math.abs(x - q.x), Math.abs(z + q.s)) < TOWN_HALF + 25);
-      if (town && !inPark(town, x, z)) continue;
       if (clear.some((q) => Math.hypot(x - valleyCenter(q.s) - q.off, z + q.s) < q.r + 70)) continue;
+      if (CLEARED.some((q) => Math.abs(x - q[0]) < 45 && Math.abs(z - q[1]) < 45)) continue;
       const h = heightAt(x, z), hx = heightAt(x + 8, z) - h;
       if (h < 5 || h > L.top * (1 + a * 0.18) || Math.abs(hx) > 7.5) continue;
       const alpine = h > L.top * 0.58, grove = noise(x / 310 + 11, z / 310) > 0.6;
       const kind = b < 0.14 * L.scrub || (thin && b < 0.55 * L.scrub) ? 3 : !alpine && L.broad && (grove ? b < 0.85 : b < 0.24 * L.broad) ? 2 : b > 0.72 ? 1 : 0;
-      const k = (0.95 + c * 0.7) * (alpine ? 0.75 : 1);
+      const k = (0.62 + c * 0.5) * (alpine ? 0.75 : 1);
       const [hue, vary, sat, light] = kind < 2 ? L.conifer : L.leaf;
       col.setHSL(hue + e * vary * (kind > 1 && e > 0.6 ? 2.1 : 1), sat, light + c * 0.13);
       place.push(x, h - 0.6, z, k); tint.push(col.r, col.g, col.b, kind + 0.02 + c * 0.95); lean.push(-hx / 8, (h - heightAt(x, z + 8)) / 8);

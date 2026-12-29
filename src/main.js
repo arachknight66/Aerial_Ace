@@ -280,7 +280,7 @@ function help() {
         el('p', { class: 'lede' }, 'Put the crosshair on the small lead circle, not on the jet. Rounds take a second to arrive, and it marks where they will meet.'),
         el('p', { class: 'lede' }, 'Missiles steer by the rotation of their line of sight to you. Turn across their path so that angle keeps changing, then drop flares when they are within 2 km.'),
         el('p', { class: 'lede' }, 'Launchers need to see you. Below the ridgeline, they cannot.'),
-        el('p', { class: 'lede' }, `Ash flies on your right and fights whoever you are not fighting. ${pads.inUse ? pads.label('order') : 'G'} gives orders: attack your target, stay close and watch your tail, or fight freely.`))),
+        el('p', { class: 'lede' }, `Ash flies with you, on either side or out in front, and fights whoever you are not fighting. Ash takes damage like you do and can be shot down, so help when the display says badly hit. ${pads.inUse ? pads.label('order') : 'G'} gives orders: attack your target, stay close and watch your tail, or fight freely.`))),
     el('div', { class: 'menu' }, act('Manoeuvres', () => tricks(help)), act('Back', menu, true))));
 }
 

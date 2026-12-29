@@ -5,7 +5,7 @@ airspace and were met every time by a fighter already waiting. Something was sol
 You are the twelfth: seven missions over four maps, with your wingman Ash, against the machine that
 predicts you and Varg, the pilot who never needed it.
 
-![Dogfight in the gorge](docs/dogfight.jpg)
+![Ash going down in flames off the Karsk Coast](docs/dogfight.jpg)
 
 ## Play
 
@@ -56,11 +56,13 @@ Expert** gives you pitch, roll and rudder on W S A D and Q E, and turns most of 
 
 ## Ash, your wingman
 
-Ash flies on your right in every mission: takes the enemies you are not fighting, comes back when somebody
-gets on your tail, and clears launchers when the sky is empty. Hurt badly, Ash pulls out for half a minute to put the fire out
-and returns. Ash's kills score half points, and Varg is left to you.
+Ash flies in every mission, changing places as the flight goes on: abreast on either side, out in front, or high. Ash takes
+the enemies you are not fighting, comes back when somebody gets on your tail, and clears launchers when the sky is empty.
+Enemies and ground guns shoot at Ash as readily as at you. Nothing heals in the air. Under 25% Ash breaks off, and a checkpoint repairs
+the damage if both of you get that far. Shot down, Ash is gone until you retry or start the next mission. Ash's kills score half points,
+and Varg is left to you.
 
-![Ash on the wing at the mouth of Skarn Fjord](docs/wingman.jpg)
+![Ash out in front on the way to the Karsk Coast](docs/wingman.jpg)
 
 ## Unobserved, the stealth mission
 
@@ -110,7 +112,8 @@ The directional pad taps out manoeuvres, with up as W and down as S.
   the cross-section you show: a belly or an open air brake counts for more than a nose. Searchlights and patrols need a clear line of sight.
 - **Wingman:** Ash thinks with the same simulation as the enemy pilots, plus rules for formation and for whom to help.
 - **Land:** 300,000 simulated raindrops carve the mountains, moving soil downhill.
-- **Towns:** wave function collapse lays out streets and blocks from tiles whose edges must match.
+- **Scale:** one unit is one metre. The jet is 17 m long with a 12.9 m span, launchers, radars and fuel trucks are truck-sized,
+  and trees, masts, ships and the 45 m runway are life-size too.
 
 ## The light
 
@@ -127,15 +130,14 @@ Every image is computed from physical models at run time. There are no texture, 
   Their shadows cut crepuscular rays through the haze.
 - **Particles:** 25,600 sparks, embers, dust and spray simulated on the graphics card with drag, buoyancy,
   divergence-free turbulence and bounces off the terrain.
-- **Buildings:** interior mapping traces each line of sight through a window into a room that has no geometry.
+- **Vapour:** air expanding round the jet cools, and water condenses where the cooling beats the dryness of the air. Near Mach 1
+  that region swells back from the nose and stops dead at the shock, so a pale skirt flashes on for a moment in moist air
+  and is gone. The same marched condensation streams off a hard-pulled wing.
 - **Lens:** ambient occlusion, bloom on emissive light, motion blur from true per-aircraft motion,
   and an anamorphic lens with horizontal streaks.
-- **Materials, forest, vapour:** generated metalness and roughness maps, trees grown by branching rules, and
-  ray-marched condensation over a hard-pulled wing.
+- **Materials and forest:** generated metalness and roughness maps, and trees grown by branching rules.
 
-![Over Karsk, a town built by wave function collapse](docs/karsk.jpg)
-
-![Pulling 6 g through the gorge](docs/gorge.jpg)
+![Condensation in front of the shock at Mach 0.99](docs/vapour.jpg)
 
 If the frame rate stays below 45, the game lowers its resolution by itself. **Settings → Graphics → Low**
 removes the forest and these effects, for older graphics chips. If a sortie stays slow even so, the next one

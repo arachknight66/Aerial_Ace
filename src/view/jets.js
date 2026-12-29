@@ -9,7 +9,6 @@ import { Surfaces } from '../sim/surfaces.js';
 
 const V = (a) => new THREE.Vector3(...a);
 const lerp = (a, b, t) => a + (b - a) * t;
-const SCALE = 1.25; // slightly over life size so shapes read at dogfight ranges
 
 // ------------------------------------------------------------------ geometry
 
@@ -466,7 +465,7 @@ function buildHeron(quality, livery) {
 
   // --- stores: the missiles you can see are the ones you have left
   const stores = [];
-  const hang = (x, y, z) => { const m = buildMissile(); m.position.set(x, y, z); m.rotation.z = Math.PI / 4; m.scale.setScalar(1.05); root.add(m); stores.push(m); };
+  const hang = (x, y, z) => { const m = buildMissile(); m.position.set(x, y, z); m.rotation.z = Math.PI / 4; root.add(m); stores.push(m); };
   hang(6.62, -0.1, 3.1); hang(-6.62, -0.1, 3.1);
   for (const x of [3.0, -3.0, 4.5, -4.5]) hang(x, -0.62, lerp(-2.1, 2.55, (Math.abs(x) - 1.62) / 4.73) + 1.7);
 
@@ -592,8 +591,7 @@ export function buildJet(kind) {
   if (!cache.size) prepareJets('high');
   const group = new THREE.Group(), model = kind in HERONS ? cache.get(kind) : instanceShrike(cache.get(kind));
   group.add(model);
-  group.scale.setScalar(SCALE);
   if (kind === 'player') model.traverse((o) => { if (o.isMesh && !o.material.transparent) o.castShadow = o.receiveShadow = true; });
-  group.userData = { flame: model.userData.flame, animate: model.userData.animate, model, wingtip: model.userData.wingtip.map((v) => v * SCALE) };
+  group.userData = { flame: model.userData.flame, animate: model.userData.animate, model, wingtip: model.userData.wingtip };
   return group;
 }

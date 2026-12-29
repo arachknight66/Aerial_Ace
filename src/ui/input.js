@@ -6,7 +6,7 @@ import { Pad, D_PAD } from './gamepad.js';
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const fwd = new Vector3(), right = new Vector3(), up = new Vector3(), q = new Quaternion(), e = new Euler();
-const LOW_FLYING = { margin: 38, perSecond: 13, ahead: [0.7, 1.5, 2.5], softness: 70, sea: { height: 5.2, settle: 1.4 } };
+const LOW_FLYING = { margin: 38, perSecond: 13, ahead: [0.7, 1.5, 2.5], softness: 70, sea: { height: 3.5, settle: 1.4 } };
 const GAME_KEYS = new Set(['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Slash', 'Quote']);
 
 const TAPS = { KeyW: 'W', ArrowUp: 'W', KeyS: 'S', ArrowDown: 'S', KeyA: 'A', ArrowLeft: 'A', KeyD: 'D', ArrowRight: 'D' };

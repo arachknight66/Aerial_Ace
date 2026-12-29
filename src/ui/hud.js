@@ -34,6 +34,7 @@ export class Hud {
   event(type, e, world) {
     if (type === 'radio') { if (!e.chatter || !this.radio.length) this.radio.push({ ...e, t: 0 }); }
     else if (type === 'alarm') { if (!e.over) this.announce(`Alarm ${e.count} of ${e.limit}`, `They have seen you. Shoot down the fighters or stay out of sight until it passes.${e.count === e.limit ? ' One more and it is over.' : ''}`); }
+    else if (type === 'wingDown') this.note('Ash is down', 5);
     else if (type === 'allClear') this.announce('Lost them', 'They have stopped looking. Go dark again.');
     else if (type === 'scanned') { if (e.left) this.announce('Archive read', `${e.left} left. Nobody noticed.`); }
     else if (type === 'kill' && e.points) {
@@ -116,7 +117,7 @@ export class Hud {
   markers(world, camera) {
     const p = world.player, { W, H } = this;
     if (world.ward?.alive) this.friend(world.ward, p, camera);
-    if (world.wing) this.friend(world.wing, p, camera, true);
+    if (world.wing?.alive) this.friend(world.wing, p, camera, true);
     const marks = world.ground.filter((g) => g.mark && !g.scanned && g.alive && g.sector === world.sector), nearest = marks.sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos))[0];
     for (const e of [...world.enemies, ...world.ground]) {
       if (!e.alive || e.scanned) continue;
@@ -165,10 +166,10 @@ export class Hud {
   /** Ash: condition, what they are doing, and the button that changes it. */
   wingman(world, input) {
     const w = world.wing, x = 34, y = this.H - 34 - 176 - 44, quiet = world.watch && !world.watch.alarm;
-    const doing = w.out > 0 ? `Damaged, back in ${Math.ceil(w.out)} s` : quiet ? 'Weapons cold, on your wing' : ORDERS[w.pilot.order];
-    this.text('ASH', x, y, { size: 15, bold: true, color: ALLY }); this.text(w.out > 0 ? '' : `${Math.ceil(w.hp)}%`, x + 42, y, { size: 13, color: w.hp < 40 ? AMBER : ALLY });
-    this.text(doing, x, y + 20, { size: 13, mono: false, color: w.out > 0 ? AMBER : INK });
-    if (!quiet && !w.out && world.time < 40) this.text(`${input.pads.inUse ? input.pads.label('order') : 'G'}: change orders`, x, y - 20, { size: 12, mono: false, color: DIM });
+    const doing = !w.alive ? 'Shot down' : w.pilot.limping ? 'Badly hit, needs cover' : quiet ? 'Weapons cold, on your wing' : ORDERS[w.pilot.order];
+    this.text('ASH', x, y, { size: 15, bold: true, color: ALLY }); if (w.alive) this.text(`${Math.ceil(w.hp)}%`, x + 42, y, { size: 13, color: w.hp < 40 ? AMBER : ALLY });
+    this.text(doing, x, y + 20, { size: 13, mono: false, color: !w.alive ? FOE : w.pilot.limping ? AMBER : INK });
+    if (!quiet && w.alive && world.time < 40) this.text(`${input.pads.inUse ? input.pads.label('order') : 'G'}: change orders`, x, y - 20, { size: 12, mono: false, color: DIM });
   }
 
   /** How sure they are that somebody is here, who is looking, and whether the ground is hiding you. */
@@ -355,7 +356,7 @@ export class Hud {
       c.fillStyle = e === p.target ? AMBER : FOE; c.fill(); c.restore();
     }
     if (world.ward?.alive) { const [x, y] = map(world.ward.pos.x, world.ward.pos.z); c.fillStyle = '#8fd0ff'; c.beginPath(); c.arc(x, y, 4, 0, 7); c.fill(); }
-    if (world.wing) { const [x, y] = map(world.wing.pos.x, world.wing.pos.z); c.save(); c.translate(x, y); c.rotate(Math.atan2(world.wing.forward.x, -world.wing.forward.z) - a); c.beginPath(); c.moveTo(0, -6); c.lineTo(4, 5); c.lineTo(-4, 5); c.closePath(); c.fillStyle = ALLY; c.fill(); c.restore(); }
+    if (world.wing?.alive) { const [x, y] = map(world.wing.pos.x, world.wing.pos.z); c.save(); c.translate(x, y); c.rotate(Math.atan2(world.wing.forward.x, -world.wing.forward.z) - a); c.beginPath(); c.moveTo(0, -6); c.lineTo(4, 5); c.lineTo(-4, 5); c.closePath(); c.fillStyle = ALLY; c.fill(); c.restore(); }
     for (const m of world.missiles) { const [x, y] = map(m.pos.x, m.pos.z); c.fillStyle = m.side === 'us' ? INK : (this.t * 8) % 2 < 1 ? '#ff3b2f' : '#fff'; c.beginPath(); c.arc(x, y, 2.4, 0, 7); c.fill(); }
     c.restore();
     this.stroke((g) => { g.moveTo(cx + R, cy); g.arc(cx, cy, R, 0, 7); }, DIM, 1.4);

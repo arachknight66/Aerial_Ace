@@ -33,7 +33,7 @@ export const MISSIONS = [
     ],
     sectors: [
       { name: 'Feet Wet', start: 0, brief: 'Cross the coast. Two fighters are on patrol.',
-        radio: [[1, L, 'Ember, Ash, Lantern. No other help from here to the north shore. Fifty-six kilometres.'], [6, A, 'Ash, on your right. You pick the fights, I will watch your tail.'], [12, L, 'Two contacts off the coast. They have seen you. Weapons free.']],
+        radio: [[1, L, 'Ember, Ash, Lantern. No other help from here to the north shore. Fifty-six kilometres.'], [6, A, 'Ash, with you. You pick the fights. I bleed like you do, so watch my tail as well.'], [12, L, 'Two contacts off the coast. They have seen you. Weapons free.']],
         fighters: [{ at: 900, ahead: 5200, count: 2, alt: 900 }], ground: [] },
       { name: 'The River Gate', start: 9000, brief: 'A radar station feeds the missile sites here. Destroy it, or stay low in the valley.',
         radio: [[1, L, 'You are inside their missile belt. Fly below the ridgeline and they lose you.'], [9, L, 'Kill the radar station and every launcher in this sector goes blind.']],
@@ -47,7 +47,6 @@ export const MISSIONS = [
         fighters: [{ at: 21600, ahead: 5200, count: 2, alt: 1200 }, { at: 24500, ahead: 5200, count: 2, alt: 1500 }],
         ground: [
           { kind: 'aaa', ...pad(-1300, -420) }, { kind: 'aaa', ...pad(1300, 430) }, { kind: 'aaa', ...pad(0, 520) }, { kind: 'sam', ...pad(-300, -540) },
-          { kind: 'hangar', ...pad(-500, 330) }, { kind: 'hangar', ...pad(-330, 330) }, { kind: 'hangar', ...pad(-160, 330) },
           { kind: 'tank', ...pad(420, 350) }, { kind: 'tank', ...pad(480, 390) }, { kind: 'tank', ...pad(480, 310) },
           { kind: 'parked', ...pad(120, 210) }, { kind: 'parked', ...pad(180, 210) }, { kind: 'parked', ...pad(240, 210) }, { kind: 'parked', ...pad(300, 210) },
         ] },
@@ -95,7 +94,7 @@ export const MISSIONS = [
         radio: [[2, S, 'It minimises. That is all it does. The least action between where you are and where you want to be.'], [13, S, 'So waste something, pilot. It cannot price a gesture.'], [20, L, 'I do not know who that is. Ember, three jets off the strip.']],
         fighters: [{ at: 24200, ahead: 5400, count: 3, alt: 1300 }],
         ground: [
-          { kind: 'aaa', ...pad(-1200, -400) }, { kind: 'aaa', ...pad(1200, 420) }, { kind: 'sam', ...pad(200, -540) }, { kind: 'hangar', ...pad(-420, 330) }, { kind: 'hangar', ...pad(-240, 330) },
+          { kind: 'aaa', ...pad(-1200, -400) }, { kind: 'aaa', ...pad(1200, 420) }, { kind: 'sam', ...pad(200, -540) },
           { kind: 'tank', ...pad(420, 350) }, { kind: 'parked', ...pad(100, 210) }, { kind: 'parked', ...pad(170, 210) },
         ] },
       { name: 'Way Out', start: 33500, brief: 'One more canyon to the border. Two fighters are coming down it.',
@@ -109,7 +108,7 @@ export const MISSIONS = [
     brief: [
       'A transport can land at Skarn and lift Dr Sand out, but not past four warships at anchor.',
       'Sea level is the only blind spot they have. Their missiles cannot see a jet at a hundred metres. Their guns can.',
-      'Three corvettes in the outer fjord, one cruiser beyond the town. Sink them all.',
+      'Three corvettes in the outer fjord, one cruiser beyond the headland. Sink them all.',
     ],
     won: 'The fjord is open.',
     outro: ['Four ships are on the bottom and the ice is closing over them. The transport leaves tonight, slow, unarmed and with you and Ash beside it.', 'Halcyon will have noticed. Everything you do teaches it something about you.'],
@@ -122,8 +121,8 @@ export const MISSIONS = [
         done: [[L, 'Three down. The cruiser knows you are coming.']],
         fighters: [{ at: 12000, ahead: 5200, count: 2, alt: 1500 }],
         ground: [{ kind: 'ship', mark: true, ...river(10800, 330) }, { kind: 'ship', mark: true, ...river(13900, -300) }, { kind: 'ship', mark: true, ...river(16600, 260) }, { kind: 'aaa', ...river(18800, 1980) }] },
-      { name: 'Ostrava', start: 19200, goal: 'destroy', brief: 'The cruiser Ostrava lies past the town. Stay below a hundred metres until you are close.',
-        radio: [[1, L, 'Skarn on the right. Leave the town alone, our passenger is in it.'], [12, L, 'Ostrava on the nose. She fires missiles at anything above a hundred metres.']],
+      { name: 'Ostrava', start: 19200, goal: 'destroy', brief: 'The cruiser Ostrava lies past the headland. Stay below a hundred metres until you are close.',
+        radio: [[1, L, 'Skarn landing is on the right. Leave the shore alone, our passenger is on it.'], [12, L, 'Ostrava on the nose. She fires missiles at anything above a hundred metres.']],
         done: [[L, 'Ostrava is burning. That is the way in.'], [V, 'I walked for two days through the snow, Ember. I had time to think about you.']],
         fighters: [{ at: 21500, ahead: 5400, count: 2, alt: 1500 }],
         ground: [{ kind: 'cruiser', mark: true, ...river(25200, 120) }, { kind: 'ship', ...river(23800, 0) }, { kind: 'aaa', ...river(18900, 2700) }] },
@@ -142,7 +141,7 @@ export const MISSIONS = [
     won: 'She is out.',
     outro: [
       'Dr Sand slept for eleven hours and then asked for a blackboard.',
-      'Halcyon runs in one building, under a dome in the middle of Vardholm. It can predict every pilot who wants to survive. She thinks that is its only assumption. To be sure, she has to read what it has written about you.',
+      'Halcyon runs in one place, under a radar dome on the plain at Vardholm. It can predict every pilot who wants to survive. She thinks that is its only assumption. To be sure, she has to read what it has written about you.',
     ],
     sectors: [
       { name: 'Slow Company', start: 2400, goal: 'escort', brief: 'Stay with Heron Two. Two fighters are coming for it.', ward: true,
@@ -185,11 +184,11 @@ export const MISSIONS = [
           { kind: 'archive', mark: true, ...river(20800, 250) }, { kind: 'radar', ...river(21900, -640) }, { kind: 'aaa', ...river(20300, -240) },
         ] },
       { name: 'Sleeping Field', start: 23500, brief: 'The airstrip, with its crews asleep. Go round the lights or between them.',
-        radio: [[2, L, 'That is the strip you burned. They rebuilt it, and they added lights.'], [12, A, 'Eight pilots in those huts, all dreaming. Let us leave it that way.']],
+        radio: [[2, L, 'That is the strip you burned. They rebuilt it, and they added lights.'], [12, A, 'Eight pilots down there, all dreaming. Let us leave it that way.']],
         fighters: [], patrols: [{ s: [26000, 31500], off: -900, alt: 560, count: 2 }],
         ground: [
           { kind: 'lamp', ...pad(-1350, -480), face: 3.6, swing: 1 }, { kind: 'lamp', ...pad(1350, -480), face: 2.6, swing: 1 }, { kind: 'lamp', ...river(28200, -1500), face: 2.7, swing: 0.9 }, { kind: 'radar', ...pad(200, 620) },
-          { kind: 'aaa', ...pad(0, 520) }, { kind: 'sam', ...pad(400, -560) }, { kind: 'hangar', ...pad(-420, 330) }, { kind: 'hangar', ...pad(-240, 330) }, { kind: 'tank', ...pad(420, 350) },
+          { kind: 'aaa', ...pad(0, 520) }, { kind: 'sam', ...pad(400, -560) }, { kind: 'tank', ...pad(420, 350) },
           { kind: 'parked', ...pad(100, 210) }, { kind: 'parked', ...pad(170, 210) }, { kind: 'parked', ...pad(240, 210) },
         ] },
       { name: 'Before Dawn', start: 33500, brief: 'The last canyon. Two lights, one radar and a patrol going your way.',
@@ -200,11 +199,11 @@ export const MISSIONS = [
   },
   {
     id: 'oracle', map: 'capital', title: 'The Oracle', when: 'Vardholm, 19:05',
-    objective: 'Break through the defence belt and destroy the Halcyon dome in the city.',
+    objective: 'Break through the defence belt and destroy the Halcyon dome on the plain.',
     brief: [
       'Dr Sand read all three copies in one night. In the morning two proofs were on her blackboard. The first says that every pilot who wants to live flies a path of least action, and Halcyon can compute it. The second says that a system which predicts you by what you want cannot predict you once you stop wanting it.',
       'Below them she wrote: so do something beautiful and pointless.',
-      'The dome is on the east bank in the middle of Vardholm. Two relays feed it. Kill all three. The city is lit and full of people, so put your shots where they belong.',
+      'The dome is on the east bank of the river at Vardholm, half buried and twenty metres high. Two relays feed it. Kill all three.',
     ],
     won: 'Halcyon is silent.',
     outro: ['The dome burned for an hour. In the last second of its log, Halcyon listed your next position with a probability of one. You were not there.', 'Without it their air force is ordinary again. One pilot never needed it.'],
@@ -217,10 +216,10 @@ export const MISSIONS = [
         radio: [[1, L, 'Their home field. Two up, two more behind.'], [12, H, 'Your fuel, your altitude and your fear are known. Three outcomes remain.']],
         fighters: [{ at: 15200, ahead: 5400, count: 2, alt: 1300 }, { at: 19500, ahead: 5400, count: 2, alt: 1500 }],
         ground: [
-          { kind: 'aaa', ...pad(-1250, -420) }, { kind: 'aaa', ...pad(1250, 420) }, { kind: 'sam', ...pad(300, 540) }, { kind: 'hangar', ...pad(-500, 330) }, { kind: 'hangar', ...pad(-330, 330) }, { kind: 'hangar', ...pad(-160, 330) },
+          { kind: 'aaa', ...pad(-1250, -420) }, { kind: 'aaa', ...pad(1250, 420) }, { kind: 'sam', ...pad(300, 540) },
           { kind: 'tank', ...pad(420, 350) }, { kind: 'parked', ...pad(120, 210) }, { kind: 'parked', ...pad(190, 210) }, { kind: 'parked', ...pad(260, 210) },
         ] },
-      { name: 'Halcyon', start: 26000, goal: 'destroy', brief: 'The dome and its two relays, in the middle of the city.',
+      { name: 'Halcyon', start: 26000, goal: 'destroy', brief: 'The dome and its two relays, out on the open plain.',
         radio: [[1, S, 'That is the dome, on the east bank. I chose the colour. I am sorry about the colour.'], [10, H, 'One outcome remains.'], [16, S, 'Do not answer it. Roll, loop, anything. Be a bad problem.']],
         done: [[H, 'One outcome rem'], [S, 'It stopped in the middle of a word. I did not expect to mind.'], [L, 'Halcyon is off the air. North, Ember. Everyone is awake now.']],
         fighters: [{ at: 27000, ahead: 5400, count: 3, alt: 1500 }],

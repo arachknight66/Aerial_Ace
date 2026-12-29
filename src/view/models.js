@@ -71,60 +71,76 @@ function buildBeam() {
 const beaconMat = {};
 const beacon = (color, y, r = 0.9) => { const m = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), beaconMat[color] ??= new THREE.MeshBasicMaterial({ color: new THREE.Color(...{ red: [6, 0.4, 0.25], amber: [6, 3, 0.7] }[color]) })); m.position.y = y; return m; };
 
+const rod = (x0, y0, z0, x1, y1, z1, r, c, sides = 5) => {
+  const a = new THREE.Vector3(x0, y0, z0), b = new THREE.Vector3(x1, y1, z1), l = a.distanceTo(b), t = new THREE.CylinderGeometry(r, r, l, sides);
+  t.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).divideScalar(l)));
+  return paint(at(t, ...a.add(b).multiplyScalar(0.5).toArray()), c);
+};
+const RUBBER = 0x16171a;
+/** A military truck, 2.6 m wide: cab at the front (-z), chassis, axles at the given stations. */
+function truck(length, axles, c) {
+  const h = length / 2, parts = [box(2.1, 0.45, length, 0, 1.05, 0, 0x23251f), box(2.5, 1.7, 2.1, 0, 2.05, -h + 1.05, c), box(2.3, 0.75, 0.12, 0, 2.35, -h + 0.02, RUBBER), box(2.54, 0.6, 1.1, 0, 2.4, -h + 1, RUBBER)];
+  for (const z of axles) for (const x of [-1.08, 1.08]) { const w = new THREE.CylinderGeometry(0.6, 0.6, 0.42, 14); w.rotateZ(Math.PI / 2); parts.push(paint(at(w, x, 0.6, z), RUBBER)); }
+  return parts;
+}
+
+/** Everything that stands on land, in metres, with the ground at y = 0. */
 export function buildGround(kind) {
-  const matte = ['hangar', 'tank', 'ship', 'cruiser', 'relay', 'archive', 'lamp'].includes(kind) ? steel() : concreteMat();
+  const matte = ['tank', 'ship', 'cruiser', 'relay', 'archive', 'lamp'].includes(kind) ? steel() : concreteMat();
   const group = new THREE.Group(), parts = [];
-  const olive = 0x4d5140, dark = 0x2c2e29, concrete = 0x7f7d76;
+  const olive = 0x4d5140, dark = 0x2c2e29, concrete = 0x5f5e58, earth = 0x5a5240;
   let spinner = null;
-  if (kind === 'sam') {
-    parts.push(box(16, 10, 16, 0, -5.5, 0, concrete), box(9, 2, 5, 0, 0.6, 0, olive), box(4, 2.5, 4, 0, 2.2, 0, dark));
-    for (const x of [-1.6, 0, 1.6]) { const t = new THREE.CylinderGeometry(0.5, 0.5, 8, 8); t.rotateX(0.65); parts.push(paint(at(t, x, 5, 0), 0xc9c8bf)); }
-  } else if (kind === 'aaa') {
-    const pit = new THREE.CylinderGeometry(6, 7.5, 9, 10); parts.push(paint(at(pit, 0, -4, 0), 0x6f6652), box(3, 2.4, 3, 0, 1.6, 0, olive));
-    for (const x of [-0.8, 0.8]) { const t = new THREE.CylinderGeometry(0.18, 0.22, 7, 6); t.rotateX(0.8); parts.push(paint(at(t, x, 4, 2), dark)); }
-  } else if (kind === 'radar') {
-    parts.push(box(20, 12, 20, 0, -5, 0, concrete), box(8, 5, 8, 0, 3, 0, 0x8d8b80), box(1.6, 8, 1.6, 0, 8, 0, dark));
-    const dish = new THREE.SphereGeometry(7, 18, 8, 0, Math.PI * 2, 0, 0.75);
-    dish.rotateX(Math.PI / 2); dish.scale(1.2, 0.8, 1);
-    spinner = new THREE.Mesh(paint(at(dish, 0, 0, -5), 0xb9b6a8), structureMaterial({ metalness: 0.55, roughness: 0.6, side: THREE.DoubleSide }));
-    spinner.position.y = 13;
-  } else if (kind === 'tank') {
-    parts.push(paint(at(new THREE.CylinderGeometry(13, 13, 15, 24), 0, 1, 0), 0xb7b2a4), paint(at(new THREE.CylinderGeometry(13.2, 13.2, 1.4, 24), 0, 5, 0), 0xa4442f));
-  } else if (kind === 'hangar') {
-    const roof = new THREE.CylinderGeometry(24, 24, 60, 20, 1, false, 0, Math.PI); roof.rotateZ(Math.PI / 2); roof.rotateY(Math.PI / 2); roof.rotateX(0);
-    const arch = new THREE.SphereGeometry(1, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2); arch.scale(24, 17, 34);
-    parts.push(paint(at(arch, 0, -5, 0), 0x6c7068), box(26, 11, 4, 0, 0, 32, dark), box(56, 3, 74, 0, -6, 0, concrete));
+  if (kind === 'sam') { // a launcher truck with four canisters raised, on a scraped pad
+    parts.push(paint(at(new THREE.CylinderGeometry(7, 13, 1.8, 24), 0, -0.86, 0), earth), ...truck(10, [-3.6, -1.6, 2, 3.6], olive), box(2.2, 0.5, 2.4, 0, 1.6, 3.2, dark));
+    for (const x of [-0.42, 0.42]) for (const d of [0, 0.86]) parts.push(rod(x, 1.9 + d * 0.3, 3.4 - d, x, 7.8 + d * 0.3, 1.4 - d, 0.38, 0x5b5f4c, 12), rod(x, 7.7 + d * 0.3, 1.43 - d, x, 7.95 + d * 0.3, 1.35 - d, 0.4, 0x8d8a78, 12));
+    for (const x of [-1.7, 1.7]) for (const z of [-0.4, 4.6]) parts.push(box(1.2, 0.2, 0.3, x * 0.85, 1, z, dark), rod(x, 1, z, x, 0.05, z, 0.1, dark), box(0.6, 0.1, 0.6, x, 0.08, z, dark));
+  } else if (kind === 'aaa') { // a twin 35 mm mount inside sandbags
+    for (let i = 0; i < 22; i++) for (const up of [0, 1, 2]) { const a = (i + up * 0.5) / 22 * Math.PI * 2; if (i === 0) continue; const b = box(1.35, 0.42, 0.6, 0, 0.1 + up * 0.38, 4.6, up % 2 ? 0x74694f : 0x6a604a); b.rotateY(a); parts.push(b); }
+    parts.push(paint(at(new THREE.CylinderGeometry(4.4, 5.6, 1, 18), 0, -0.48, 0), earth), box(1.6, 0.6, 2.2, 0, 0.6, 0, olive), box(1.3, 1, 1.4, 0, 1.4, 0.2, olive), box(1.9, 1.2, 0.08, 0, 1.9, -0.7, olive));
+    for (const x of [-0.5, 0.5]) parts.push(rod(x, 1.7, 0.2, x, 4.1, -3.1, 0.06, dark, 8), rod(x, 3.95, -2.9, x, 4.2, -3.25, 0.1, dark, 8), box(0.25, 0.5, 0.9, x * 1.9, 1.7, 0.3, dark));
+  } else if (kind === 'radar') { // a search radar on its truck, mast up
+    parts.push(paint(at(new THREE.CylinderGeometry(7, 13, 1.8, 24), 0, -0.86, 0), earth), ...truck(10.5, [-3.8, 1.6, 3.1], olive), box(2.5, 2.2, 3.4, 0, 2.4, -1.2, 0x565b47), rod(0, 1.2, 3, 0, 8.4, 3, 0.28, dark, 10));
+    for (const x of [-1.9, 1.9]) parts.push(rod(x, 0, 4.6, 0, 4.4, 3, 0.07, dark), rod(x, 0, 1.6, 0, 4.4, 3, 0.07, dark));
+    const face = [box(8.6, 0.16, 0.16, 0, 0, 0, dark), box(8.6, 0.16, 0.16, 0, 4, 0, dark), box(1, 0.9, 1.2, 0, 0.9, 0.7, dark)];
+    for (let i = 0; i <= 12; i++) { const x = -4.3 + i * 8.6 / 12; face.push(box(0.1, 4, 0.12, x, 2, -0.35 * (1 - (x / 4.3) ** 2), 0x7b7d6c)); }
+    for (let i = 1; i < 8; i++) face.push(box(8.6, 0.06, 0.1, 0, i * 0.5, -0.12, 0x7b7d6c));
+    spinner = new THREE.Mesh(mergeGeometries(face), structureMaterial({ metalness: 0.4, roughness: 0.7, side: THREE.DoubleSide }));
+    spinner.position.set(0, 8.4, 3);
+  } else if (kind === 'tank') { // a fuel tanker with its trailer
+    const drum = (z, l) => { const t = new THREE.CylinderGeometry(1.2, 1.2, l, 20); t.rotateX(Math.PI / 2); parts.push(paint(at(t, 0, 2.5, z), 0x5d6150)); for (const e of [-0.42, 0, 0.42]) { const r = new THREE.CylinderGeometry(1.23, 1.23, 0.12, 20); r.rotateX(Math.PI / 2); parts.push(paint(at(r, 0, 2.5, z + e * l), 0x43473a)); } parts.push(box(0.6, 0.25, l * 0.8, 0, 3.75, z, dark)); };
+    parts.push(...truck(10.5, [-3.9, 1.9, 3.3], olive)); drum(1.5, 7);
+    parts.push(box(2.1, 0.35, 7.6, 0, 1.05, 10.4, 0x23251f)); drum(10.4, 7.4); for (const z of [8, 12.4]) for (const x of [-1.08, 1.08]) { const w = new THREE.CylinderGeometry(0.6, 0.6, 0.42, 14); w.rotateZ(Math.PI / 2); parts.push(paint(at(w, x, 0.6, z), RUBBER)); }
+    for (const p of parts) p.translate(0, 0, -4);
   }
   if (kind === 'ship' || kind === 'cruiser') {
     const s = warship(kind === 'ship' ? 80 : 165, kind === 'cruiser'); parts.push(...s.parts);
     spinner = new THREE.Mesh(box(kind === 'ship' ? 6 : 11, 1.6, 0.6, 0, 0, 0, 0x3a3f44), steel()); spinner.position.set(0, s.top, s.z);
-  } else if (kind === 'lamp') { // a drum light on a post, and the beam it throws
-    parts.push(box(9, 10, 9, 0, -3, 0, concrete), box(4, 7, 4, 0, 5, 0, olive));
-    const drum = new THREE.CylinderGeometry(2.6, 2.6, 4, 20); drum.rotateX(Math.PI / 2);
-    const head = new THREE.Group(), glass = new THREE.Mesh(new THREE.CircleGeometry(2.3, 24).rotateY(Math.PI), new THREE.MeshBasicMaterial({ color: new THREE.Color(14, 13, 11) })); glass.position.z = -2.05;
-    head.add(new THREE.Mesh(paint(drum, dark), steel()), glass, buildBeam()); head.position.y = 10.5; group.add(head); group.userData.head = head;
-  } else if (kind === 'relay' || kind === 'archive') { // lattice mast with drum aerials
-    parts.push(box(16, 6, 16, 0, -1, 0, concrete), box(9, 4, 6, 11, 2, 0, 0x8d8b80));
-    const bar = (x0, y0, z0, x1, y1, z1, r, c) => { const a = new THREE.Vector3(x0, y0, z0), b = new THREE.Vector3(x1, y1, z1), l = a.distanceTo(b), t = new THREE.CylinderGeometry(r, r, l, 5); t.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).divideScalar(l))); parts.push(paint(at(t, ...a.add(b).multiplyScalar(0.5).toArray()), c)); };
-    const wide = (y) => 5.5 - 4.6 * (y / 62), corner = [[1, 1], [1, -1], [-1, -1], [-1, 1]];
-    for (let i = 0; i < 8; i++) { const y0 = 2 + i * 7.5, y1 = y0 + 7.5, a = wide(y0), b = wide(y1), c = i % 2 ? 0xd8d4c8 : 0xb23a28;
-      corner.forEach(([x, z], j) => { const [u, v] = corner[(j + 1) % 4]; bar(x * a, y0, z * a, x * b, y1, z * b, 0.34, c); bar(x * a, y0, z * a, u * b, y1, v * b, 0.17, c); bar(x * b, y1, z * b, u * b, y1, v * b, 0.17, c); }); }
-    for (const [y, r] of [[30, 0], [38, 2.1], [46, 4.2]]) { const d = new THREE.CylinderGeometry(3, 3, 2, 18); d.rotateX(Math.PI / 2); d.translate(0, 0, wide(y) + 1.6); d.rotateY(r); parts.push(paint(at(d, 0, y, 0), 0xc9c8c0)); }
-    bar(0, 60, 0, 0, 72, 0, 0.2, 0xb23a28);
-  } else if (kind === 'dome') { // Halcyon: a pale faceted dome on a ring of buildings
-    const d = new THREE.IcosahedronGeometry(36, 4); d.translate(0, 12, 0); const n = d.attributes.position.count, col = new Float32Array(n * 3), A = new THREE.Color(0x9fb9bd), B = new THREE.Color(0x7f9ca2);
+  } else if (kind === 'lamp') { // a 1.5 m searchlight on a steel tower, and the beam it throws
+    for (const [x, z] of [[1, 1], [1, -1], [-1, -1], [-1, 1]]) { parts.push(rod(x * 1.7, -1.5, z * 1.7, x * 0.8, 12.6, z * 0.8, 0.09, dark));
+      for (let i = 0; i < 5; i++) { const y = i * 2.5, a = 1.7 - 0.9 * y / 12.6, b = 1.7 - 0.9 * (y + 2.5) / 12.6; parts.push(x === z ? rod(x * a, y, z * a, -x * b, y + 2.5, z * b, 0.045, dark) : rod(x * a, y, z * a, x * b, y + 2.5, -z * b, 0.045, dark)); } }
+    parts.push(box(2.4, 0.15, 2.4, 0, 12.7, 0, olive), box(0.3, 1.2, 0.3, 0, 13.2, 0.5, dark));
+    const drum = new THREE.CylinderGeometry(0.82, 0.82, 1.1, 20); drum.rotateX(Math.PI / 2);
+    const head = new THREE.Group(), glass = new THREE.Mesh(new THREE.CircleGeometry(0.74, 24).rotateY(Math.PI), new THREE.MeshBasicMaterial({ color: new THREE.Color(14, 13, 11) })); glass.position.z = -0.57;
+    head.add(new THREE.Mesh(paint(drum, dark), steel()), glass, buildBeam()); head.position.y = 14; group.add(head); group.userData.head = head;
+  } else if (kind === 'relay' || kind === 'archive') { // a 72 m lattice mast with drum aerials
+    const wide = (y) => 3.6 - 2.9 * (y / 62), corner = [[1, 1], [1, -1], [-1, -1], [-1, 1]];
+    for (const [x, z] of corner) parts.push(box(1.6, 1.4, 1.6, x * 3.6, 0, z * 3.6, concrete));
+    for (let i = 0; i < 12; i++) { const y0 = 0.5 + i * 5.1, y1 = y0 + 5.1, a = wide(y0), b = wide(y1), c = i % 4 < 2 ? 0xa04433 : 0xb9b6ac;
+      corner.forEach(([x, z], j) => { const [u, v] = corner[(j + 1) % 4]; parts.push(rod(x * a, y0, z * a, x * b, y1, z * b, 0.13, c), rod(x * a, y0, z * a, u * b, y1, v * b, 0.06, c), rod(x * b, y1, z * b, u * b, y1, v * b, 0.06, c)); }); }
+    for (const [y, r] of [[34, 0], [41, 2.1], [48, 4.2]]) { const d = new THREE.CylinderGeometry(1.5, 1.5, 1.1, 18); d.rotateX(Math.PI / 2); d.translate(0, 0, wide(y) + 0.9); d.rotateY(r); parts.push(paint(at(d, 0, y, 0), 0xa9a89f)); }
+    parts.push(rod(0, 61, 0, 0, 72, 0, 0.07, 0xa04433));
+  } else if (kind === 'dome') { // Halcyon: one weathered radome, half buried, 40 m across
+    const d = new THREE.IcosahedronGeometry(20, 4); d.translate(0, 2, 0); const n = d.attributes.position.count, col = new Float32Array(n * 3), A = new THREE.Color(0x69706c), B = new THREE.Color(0x5d6562);
     for (let i = 0; i < n; i++) (Math.floor(i / 3) * 7 % 5 < 2 ? A : B).toArray(col, i * 3);
-    d.computeVertexNormals(); d.deleteAttribute('uv'); d.setAttribute('color', new THREE.BufferAttribute(col, 3)); parts.push(d);
-    parts.push(paint(at(new THREE.CylinderGeometry(52, 54, 14, 32), 0, 3, 0), 0x8b8a86), paint(at(new THREE.CylinderGeometry(52.3, 52.3, 2, 32), 0, 7.5, 0), 0x25292c));
-    for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2, b = box(16, 20, 12, 0, 6, 62, 0x7b7a76); b.rotateY(a); parts.push(b); }
+    d.computeVertexNormals(); d.deleteAttribute('uv'); d.setAttribute('color', new THREE.BufferAttribute(col, 3)); parts.push(d, paint(at(new THREE.CylinderGeometry(20.8, 23, 2.4, 40), 0, 0.4, 0), concrete));
   }
-  if (kind === 'parked') {
-    const j = buildJet('fighter');
-    j.position.y = -2.6;
+  if (kind === 'parked') { // on its wheels
+    const j = buildJet('fighter'), leg = (x, z, h) => [rod(x, 0.4, z, x * 0.8, h, z - 0.1, 0.07, 0x9a9c98, 8), paint(at(new THREE.CylinderGeometry(0.36, 0.36, 0.26, 14).rotateZ(Math.PI / 2), x, 0.36, z), RUBBER)];
+    j.position.y = 2.15;
     j.userData.model.children.forEach((c) => { if (c.material === j.userData.flame) c.visible = false; });
-    group.add(j);
+    group.add(j, new THREE.Mesh(mergeGeometries([...leg(1.5, 1.6, 1.9), ...leg(-1.5, 1.6, 1.9), ...leg(0, -4.2, 1.8)]), steel()));
   } else group.add(new THREE.Mesh(mergeGeometries(parts), matte));
-  if (kind === 'archive') group.add(beacon('amber', 73, 1.3)); if (kind === 'radar') group.add(beacon('red', 21));
+  if (kind === 'archive') group.add(beacon('amber', 72.3, 0.4)); if (kind === 'radar') group.add(beacon('red', 13, 0.18));
   if (spinner) { group.add(spinner); group.userData.spinner = spinner; }
   return group;
 }

@@ -19,22 +19,23 @@ test('Ash flies in every mission, and keeps up through a whole first sector', ()
   for (const mission of MISSIONS.keys()) {
     const w = new World({ mission, rng: seeded(7) }), bot = new Bot(); let far = 0, n = 0;
     assert.ok(w.wing, MISSIONS[mission].title);
-    for (let t = 0; t < 40 && w.status === 'flying'; t += DT) { w.player.hp = 100; w.step(DT, bot.fly(w, DT)); n++; far += w.wing.pos.distanceTo(w.player.pos) > 6000; }
-    assert.ok(w.wing.alive && far / n < 0.1, `${MISSIONS[mission].title}: out of reach ${(100 * far / n).toFixed(0)}% of the time`);
+    for (let t = 0; t < 40 && w.status === 'flying'; t += DT) { w.player.hp = 100; w.step(DT, bot.fly(w, DT)); if (!w.wing.alive) break; n++; far += w.wing.pos.distanceTo(w.player.pos) > 6000; }
+    assert.ok(far / n < 0.1, `${MISSIONS[mission].title}: out of reach ${(100 * far / n).toFixed(0)}% of the time`);
   }
 });
 
-test('with nobody to fight, Ash settles into formation where you can see the jet', () => {
+test('with nobody to fight, Ash changes places, on both sides and never behind you', () => {
   const w = new World({ mission: 0, rng: seeded(2) }), p = w.player; w.enemies.length = 0; w.ground.length = 0; w.stepMission = () => {};
   p.pos.y = 1800; w.wing.pos.copy(p.pos).add(new Vector3(500, 100, 900));
-  const gaps = [];
-  for (let t = 0; t < 45; t += DT) { w.step(DT, {}); if (t > 35) gaps.push(w.wing.pos.distanceTo(p.pos)); }
-  assert.ok(Math.max(...gaps) < 220 && Math.min(...gaps) > 20, `${Math.min(...gaps).toFixed(0)} to ${Math.max(...gaps).toFixed(0)} m`);
+  let n = 0, front = 0, left = 0, right = 0; const gaps = [], d = new Vector3();
+  for (let t = 0; t < 150; t += DT) { w.step(DT, {}); if (t < 30) continue; d.subVectors(w.wing.pos, p.pos); gaps.push(d.length()); n++; front += d.dot(p.forward) > 0; left += d.dot(p.right) < -20; right += d.dot(p.right) > 20; }
+  assert.ok(Math.max(...gaps) < 450 && Math.min(...gaps) > 20, `${Math.min(...gaps).toFixed(0)} to ${Math.max(...gaps).toFixed(0)} m`);
+  assert.ok(front / n > 0.9, `in front ${(100 * front / n).toFixed(0)}% of the time`); assert.ok(left / n > 0.2 && right / n > 0.2, `left ${left / n}, right ${right / n}`);
 });
 
 test('Ash shoots down enemies alone, for half the points and none of your kills', () => {
   let kills = 0;
-  for (let seed = 1; seed <= 5; seed++) { // the player only flies wide circles over one spot
+  for (let seed = 1; seed <= 10; seed++) { // the player only flies wide circles over one spot
     const w = new World({ mission: 0, rng: seeded(seed) }), p = w.player, { x, z } = p.pos; w.stepMission = () => {}; w.enemies.length = 0; p.pos.y = 2200;
     w.spawnFighters({ count: 3, ahead: 2600, alt: 1500 });
     for (let t = 0; t < 80 && w.livingEnemies.length; t += DT) {
@@ -42,16 +43,27 @@ test('Ash shoots down enemies alone, for half the points and none of your kills'
     }
     kills += w.wing.kills; assert.equal(w.kills, 0);
   }
-  assert.ok(kills >= 5, `${kills} of 15`);
+  assert.ok(kills >= 5, `${kills} of 30`);
 });
 
-test('Ash is never lost: hurt badly, the jet pulls out and comes back whole', () => {
-  const w = new World({ mission: 0, rng: seeded(4) }), log = heard(w); w.enemies.length = 0; w.stepMission = () => {}; w.player.pos.y = 2000;
-  w.damage(w.wing, 500, 'them');
-  assert.ok(w.wing.alive && w.wing.out > 0);
-  for (let t = 0; t < WING.out + 1; t += DT) w.step(DT, {});
-  assert.ok(!(w.wing.out > 0) && w.wing.hp >= WING.back);
-  assert.ok(log.filter((e) => e.type === 'radio' && e.who === 'ASH').length >= 2);
+test('Ash takes real damage, breaks off when badly hurt, and can be shot down for good', () => {
+  const w = new World({ mission: 0, rng: seeded(4) }), log = heard(w), ash = w.wing; w.enemies.length = 0; w.stepMission = () => {}; w.player.pos.y = ash.pos.y = 2000;
+  w.damage(ash, 40, 'them'); assert.ok(ash.hp < 75 && ash.hp > 50); const hurt = ash.hp;
+  for (let t = 0; t < 10; t += DT) w.step(DT, {}); assert.equal(ash.hp, hurt); // nothing heals in the air
+  ash.hp = WING.limp - 1; w.spawnFighters({ count: 1, ahead: 2500, alt: 1500 }); w.step(DT, {}); assert.ok(ash.pilot.limping && !ash.pilot.quarry); w.enemies.length = 0;
+  w.resupply(true); assert.equal(ash.hp, WING.hp); assert.equal(ash.pilot.flares, WING.flares);
+  w.damage(ash, 500, 'them'); assert.ok(!ash.alive && !ash.gone);
+  for (let t = 0; t < 8; t += DT) w.step(DT, { order: true }); assert.ok(ash.gone); assert.equal(w.status, 'flying');
+  w.resupply(true); assert.ok(!ash.alive); assert.ok(log.some((e) => e.type === 'wingDown')); assert.ok(log.filter((e) => e.type === 'explosion').length >= 2);
+  assert.ok(new World({ mission: 0 }).wing.alive);
+});
+
+test('enemies and ground guns go after Ash too', () => {
+  const w = new World({ mission: 0, rng: seeded(8) }), log = heard(w), ash = w.wing, p = w.player; w.enemies.length = 0; w.stepMission = () => {}; w.stepWing = () => {};
+  w.spawnFighters({ count: 2, ahead: 2500, alt: 1500 }); const [, e] = w.enemies; ash.pos.copy(e.pos).add(new Vector3(0, 0, 900)); e.pilot.pickWing(); assert.ok(e.pilot.onWing); assert.equal(e.pilot.prey, ash);
+  w.enemies.length = 0; w.ground.length = 0; w.placeGround(1); const sam = w.ground.find((g) => g.kind === 'sam'); w.ground = [sam]; p.pos.set(sam.pos.x, 1500, sam.pos.z + 5000); ash.pos.set(sam.pos.x, 1500, sam.pos.z + 2500); ash.danger = 0;
+  for (let t = 0; t < 12 && !log.some((x) => x.type === 'launch'); t += DT) { p.pos.z = sam.pos.z + 5000; w.step(DT, {}); }
+  assert.equal(w.missiles[0]?.target, ash);
 });
 
 test('one button walks Ash through three orders', () => {
