@@ -9,6 +9,7 @@ import { heightAt, surfaceAt, valleyCenter, CORRIDOR_END } from './sim/terrain.j
 import { steerToward } from './sim/autopilot.js';
 import { Stage } from './view/stage.js';
 import { Input } from './ui/input.js';
+import { PAD_ACTIONS, PAD_DEFAULTS, moveFocus } from './ui/gamepad.js';
 import { Sound } from './ui/audio.js';
 import { Hud } from './ui/hud.js';
 
@@ -16,7 +17,11 @@ import { Hud } from './ui/hud.js';
 
 const KEY = 'aerial-ace';
 const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY)) ?? {}; } catch { return {}; } })();
-const settings = { difficulty: 'pilot', scheme: 'simple', mouse: true, invert: false, sensitivity: 1, volume: 0.7, quality: 'high', blur: true, flare: 'soft', open: 0, resume: null, sky: 'coast', best: 0, bestWave: 0, ...saved };
+const settings = { difficulty: 'pilot', scheme: 'simple', mouse: true, invert: false, sensitivity: 1, volume: 0.7, quality: 'high', blur: true, flare: 'soft', open: 0, resume: null, sky: 'coast', best: 0, bestWave: 0, pad: {}, rumble: true, ...saved, edition: 2 };
+if (Object.keys(saved).length && !(saved.edition >= 2)) { // Unobserved became the fifth mission: whoever was past it keeps their place
+  if (settings.open >= 4) settings.open++;
+  if (settings.resume?.mission >= 4) settings.resume = { ...settings.resume, mission: settings.resume.mission + 1 };
+}
 if (settings.reached && !settings.resume) settings.resume = { mission: 0, sector: settings.reached }; // saves from before the campaign
 delete settings.reached;
 if (!MISSIONS[settings.open]) settings.open = 0;
@@ -77,7 +82,8 @@ const GLARE = { off: 0, soft: 0.5, full: 1 };
 stage.motionBlur = settings.blur; stage.glare = GLARE[settings.flare] ?? 0.5;
 const hud = new Hud(document.getElementById('hud'));
 const input = new Input(canvas, settings);
-const sound = new Sound(settings);
+const sound = new Sound(settings), pads = input.pads;
+addEventListener('pointerdown', () => sound.ctx?.resume()); addEventListener('keydown', () => sound.ctx?.resume()); // browsers keep sound off until a click or key, and a controller counts as neither
 const alerts = { missile: false, missileRange: 0, pullUp: false, tracking: false };
 let lastBlow = null, checkpoint = { mission: 0, sector: 0, score: 0, kills: 0 };
 let world, state = 'loading', view = 'chase', endTimer = 0;
@@ -90,7 +96,7 @@ function begin(options, asDemo = false) {
   input.reset(world.player.quat);
   world.on((type, e) => {
     if (state !== 'playing') return;
-    sound.event(type, e, world); hud.event(type, e, world);
+    sound.event(type, e, world); hud.event(type, e, world); pads.feel(type, e, world);
     if (type === 'playerDown') lastBlow = e.by;
     if (type === 'sector') { settings.resume = { mission: world.missionIndex, sector: e.index }; save(); checkpoint = { mission: world.missionIndex, sector: e.index, score: world.score, kills: world.kills }; }
   });
@@ -109,7 +115,7 @@ async function load(title, sub, options, asDemo) {
 
 async function play(options) {
   sound.start(); sound.quiet(true);
-  if (settings.mouse) input.lock(); // must happen inside the click
+  if (settings.mouse && !pads.inUse) input.lock(); // must happen inside the click
   const endless = options.mode === 'endless', mission = MISSIONS[options.mission ?? 0], sector = options.sector ?? 0;
   checkpoint = { mission: options.mission ?? 0, sector, score: options.score ?? 0, kills: options.kills ?? 0 };
   if (!endless) { settings.resume = { mission: checkpoint.mission, sector }; save(); }
@@ -134,7 +140,8 @@ const pauseAgain = () => { state = 'playing'; pause(); };
 
 function resume() {
   show(); state = 'playing'; input.active = true; input.keys.clear(); input.buttons.clear(); input.pressed.clear(); sound.quiet(false);
-  if (settings.mouse) input.lock();
+  pads.hush();
+  if (settings.mouse && !pads.inUse) input.lock();
 }
 
 const retry = () => play(world.mode === 'endless' ? { mode: 'endless', map: settings.sky } : { ...checkpoint });
@@ -142,7 +149,7 @@ const retry = () => play(world.mode === 'endless' ? { mode: 'endless', map: sett
 function stats() {
   const acc = world.shots ? `${Math.round((world.hits / world.shots) * 100)}%` : 'none fired';
   const row = (k, v) => [el('dt', {}, k), el('dd', {}, v)];
-  return el('dl', { class: 'stats' }, row('Score', String(world.score)), row('Fighters shot down', String(world.kills)), row('Gun accuracy', acc),
+  return el('dl', { class: 'stats' }, row('Score', String(world.score)), row('Fighters shot down', String(world.kills)), world.wing.kills > 0 ? row('Shot down by Ash', String(world.wing.kills)) : '', row('Gun accuracy', acc),
     world.mode === 'endless' ? row('Wave', String(world.wave)) : row('Distance', `${Math.max(0, world.progress / 1000).toFixed(1)} km`));
 }
 
@@ -155,10 +162,10 @@ function finish(won) {
   const index = world.missionIndex, mission = world.mission, next = MISSIONS[index + 1];
   if (won) { settings.open = Math.max(settings.open, Math.min(MISSIONS.length - 1, index + 1)); settings.resume = next ? { mission: index + 1, sector: 0 } : null; if (!next) settings.done = true; }
   save();
-  const why = { terrain: 'You flew into the ground.', collision: 'You collided with an enemy jet.', strayed: 'You left the mission area and were lost.', ward: 'Heron Two went down with Dr Sand aboard.' }[lastBlow] ?? 'You were shot down.';
+  const why = { terrain: 'You flew into the ground.', collision: 'You collided with an enemy jet.', strayed: 'You left the mission area and were lost.', ward: 'Heron Two went down with Dr Sand aboard.', seen: 'One alarm too many. They know somebody was here, and by morning the model will have changed.' }[lastBlow] ?? 'You were shot down.';
   if (endless || !won) {
     show(el('div', { class: 'screen full' },
-      el('div', {}, el('h2', {}, endless ? `Down on wave ${world.wave}` : `${lastBlow === 'ward' ? 'Lost' : 'Down'} in ${world.sectors[world.sector].name}`), el('p', { class: 'lede' }, why), stats(), record && el('p', { class: 'lede' }, 'That is a new best.')),
+      el('div', {}, el('h2', {}, endless ? `Down on wave ${world.wave}` : `${lastBlow === 'ward' ? 'Lost' : lastBlow === 'seen' ? 'Seen' : 'Down'} in ${world.sectors[world.sector].name}`), el('p', { class: 'lede' }, why), stats(), record && el('p', { class: 'lede' }, 'That is a new best.')),
       !endless && routeStrip(mission, world.sector, world.progress),
       el('div', { class: 'menu' }, act(endless ? 'Try again' : 'Retry from checkpoint', retry, true), act('Quit to menu', menu))));
     return;
@@ -173,13 +180,17 @@ function finish(won) {
 
 const SIMPLE_KEYS = [
   ['Mouse', 'Point where you want to fly'], ['Left click', 'Shoot'], ['Right click', 'Fire a missile when it says LOCK'], ['Space', 'Drop flares to dodge a missile'],
-  ['W / S', 'Speed up / slow down'], ['Hold Q', 'Manoeuvres: tap W A S D as shown'], ['Over water', 'Fly low and turn: a wing throws spray'], ['Esc', 'Pause'], ['No mouse?', 'Arrows steer, F shoots, E fires'],
+  ['W / S', 'Speed up / slow down'], ['Hold Q', 'Manoeuvres: tap W A S D as shown'], ['G', 'Tell Ash: attack my target, stay close, or fight freely'], ['Esc', 'Pause'], ['No mouse?', 'Arrows steer, F shoots, E fires'],
 ];
 const KEYS = [
   ['Mouse', 'Point where you want to fly'], ['W S  A D', 'Pitch and roll by hand (arrows too)'], ['Q E', 'Rudder'], ['Shift', 'Afterburner'], ['X', 'Air brake'], ['Hold Z', 'Manoeuvres: tap W A S D as shown'],
-  ['Left click, Space', 'Cannon'], ['Right click, F', 'Missile, once locked'], ['R', 'Flares'], ['T, Tab', 'Next target'], ['C', 'Hold to watch the target'], ['V', 'Chase or nose view'], ['B', 'Hold to look back'], ['M', 'Mouse or keyboard flight'], ['P, Esc', 'Pause'], ...(desktop ? [['F11', 'Full screen or window']] : []),
+  ['Left click, Space', 'Cannon'], ['Right click, F', 'Missile, once locked'], ['R', 'Flares'], ['T, Tab', 'Next target'], ['G', 'Orders for Ash, your wingman'], ['C', 'Hold to watch the target'], ['V', 'Chase or nose view'], ['B', 'Hold to look back'], ['M', 'Mouse or keyboard flight'], ['P, Esc', 'Pause'], ...(desktop ? [['F11', 'Full screen or window']] : []),
 ];
-const controls = () => el('dl', { class: 'keys lede', style: 'max-width:none' }, (input.simple ? SIMPLE_KEYS : KEYS).flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
+const padKeys = () => [
+  ['Left stick', input.simple ? 'Point where you want to fly' : 'Pitch and roll'], ['Right stick', 'Look around'],
+  ...Object.entries(PAD_ACTIONS).filter(([k]) => pads.map[k] != null && !(input.simple && (k === 'left' || k === 'right'))).map(([k, what]) => [pads.label(k), what.replace(/ \(Expert\)/, '')]), ['D-pad', 'Manoeuvres: tap as shown, up is W'],
+];
+const controls = () => el('dl', { class: 'keys lede', style: 'max-width:none' }, (pads.inUse ? padKeys() : input.simple ? SIMPLE_KEYS : KEYS).flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
 
 function choice(label, key, values, after) {
   const set = el('fieldset', { class: 'pick' }, el('legend', {}, label));
@@ -202,16 +213,61 @@ function options(back) {
       range('Volume', 'volume', 0, 1, () => sound.setVolume()), range('Mouse sensitivity', 'sensitivity', 0.3, 2.5),
       choice('Sun glare and lens streaks', 'flare', [['off', 'Off'], ['soft', 'Soft'], ['full', 'Full']], () => { stage.glare = GLARE[settings.flare]; }),
       check('Motion blur', 'blur', () => { stage.motionBlur = settings.blur; }), check('Fly with the mouse', 'mouse'), check('Invert pitch', 'invert')),
-    el('p', { class: 'note' }, 'If the game stutters, choose Medium or Low graphics. Expert controls give you the stick itself: pitch, roll and rudder. A gamepad works too: left stick flies, triggers are throttle and brake.')),
-    el('div', { class: 'menu' }, act('Back', back, true))));
+    el('p', { class: 'note' }, 'If the game stutters, choose Medium or Low graphics. Expert controls give you the stick itself: pitch, roll and rudder.')),
+    el('div', { class: 'menu' }, act('Back', back, true), act('Controller', () => controllerScreen(() => options(back))))));
 }
+
+/** Which controller is in hand, what every button does, and a way to change it. */
+let capture = null; // the action waiting for a button
+function controllerScreen(back) {
+  const known = pads.connected, rows = el('div', { class: 'binds' });
+  const draw = (focus) => {
+    rows.replaceChildren(...Object.entries(PAD_ACTIONS).map(([k, what]) => el('button', { type: 'button', class: capture === k ? 'bind on' : 'bind', disabled: !known, 'data-k': k, onclick: () => { pads.hush(); capture = k; draw(k); } },
+      el('span', {}, what), el('b', {}, capture === k ? 'Press a button' : pads.label(k)))));
+    if (focus) rows.querySelector(`[data-k=${focus}]`)?.focus();
+  };
+  capture = null; draw(); controllerScreen.draw = draw;
+  show(el('div', { class: 'screen full' },
+    el('div', {}, el('h2', {}, 'Controller'), el('p', { class: 'lede' }, known ? `${pads.name} is connected. Choose an action, then press the button you want for it.` : 'No controller found. Plug one in or pair it, then press any button on it.'), rows,
+      el('div', { class: 'lede' }, el('label', { class: 'row' }, 'Vibration', el('input', { type: 'checkbox', checked: settings.rumble, onchange: (e) => { settings.rumble = e.target.checked; save(); pads.rumble(0.6, 0.6, 250); } })))),
+    el('div', { class: 'menu' }, act('Back', () => { capture = null; back(); }, true), known && act('Restore the usual buttons', () => { settings.pad = {}; save(); draw(); }))));
+  controllerScreen.open = { node: rows, known, again: () => controllerScreen(back) };
+}
+
+/** Give the button to the action; whatever had it before takes the old one in exchange. */
+function bind(action, button) {
+  const map = pads.map, other = Object.keys(map).find((k) => k !== action && map[k] === button);
+  settings.pad = { ...settings.pad, [action]: button, ...(other && { [other]: map[action] }) };
+  if (Object.keys(PAD_DEFAULTS).every((k) => pads.map[k] === PAD_DEFAULTS[k])) settings.pad = {};
+  capture = null; save(); pads.hush();
+}
+
+/** The controller in the menus: move, choose with the bottom button, go back with the right one, Start to resume. */
+function menuPad(dt) {
+  pads.poll(); document.body.classList.toggle('pad', pads.inUse);
+  const screen = controllerScreen.open;
+  if (screen?.node.isConnected && screen.known !== pads.connected) { screen.again(); return; }
+  if (!pads.connected || state === 'loading') return;
+  if (capture) { const b = pads.now.findIndex((on, i) => on && pads.pressed(i)); if (b >= 0) { const k = capture; bind(k, b); controllerScreen.draw(k); } return; }
+  const dir = pads.direction(dt); if (dir) moveFocus(ui, dir);
+  if (pads.pressed(0)) { const at = document.activeElement; if (ui.contains(at)) at.click(); else moveFocus(ui, 'down'); }
+  else if (pads.pressed(1)) [...ui.querySelectorAll('.act')].find((n) => ['Back', 'Resume', 'All missions'].includes(n.textContent))?.click();
+  else if (pads.pressed(9) && state === 'paused') resume();
+}
+addEventListener('keydown', (ev) => { // arrow keys walk the menus too
+  if (state === 'playing' || state === 'loading') return;
+  if (capture && ev.code === 'Escape') { const k = capture; capture = null; controllerScreen.draw(k); return; }
+  const dir = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }[ev.code]; if (!dir) return;
+  ev.preventDefault(); moveFocus(ui, dir);
+});
+addEventListener('gamepaddisconnected', () => { if (state === 'playing' && pads.inUse) pause(); });
 
 /** Every special manoeuvre, with the taps that call it. */
 function tricks(back) {
   const seen = new Set(), rows = Object.values(MANEUVERS).filter((m) => { const pair = m.name; if (seen.has(pair)) return false; seen.add(pair); return true; });
   const caps = (m) => { const both = Object.values(MANEUVERS).filter((o) => o.name === m.name).map((o) => [...o.keys].join(' ')); return both.join('  or  '); };
   show(el('div', { class: 'screen full' },
-    el('div', {}, el('h2', {}, 'Manoeuvres'), el('p', { class: 'lede' }, `Hold ${input.simple ? 'Q' : 'Z'} and tap the letters. The jet flies the figure, you keep the trigger. Steer at any time to take over. On a gamepad, tap the directional pad: up is W, down is S.`),
+    el('div', {}, el('h2', {}, 'Manoeuvres'), el('p', { class: 'lede' }, `Hold ${input.simple ? 'Q' : 'Z'} and tap the letters. The jet flies the figure, you keep the trigger. Steer at any time to take over. On a controller, tap the directional pad: up is W, down is S. No need to hold anything.`),
       el('dl', { class: 'keys lede', style: 'max-width:none' }, rows.flatMap((m) => [el('dt', {}, caps(m)), el('dd', {}, `${m.name}. ${m.tip.replace(/ (left|right)\b/, '')}.`)]))),
     el('div', { class: 'menu' }, act('Back', back, true))));
 }
@@ -223,7 +279,8 @@ function help() {
         el('p', { class: 'lede' }, 'Turning costs energy. E on the right of the display is your height plus the height your speed could buy; the arrow under it shows whether this turn is spending it. Win by having more left than they do.'),
         el('p', { class: 'lede' }, 'Put the crosshair on the small lead circle, not on the jet. Rounds take a second to arrive, and it marks where they will meet.'),
         el('p', { class: 'lede' }, 'Missiles steer by the rotation of their line of sight to you. Turn across their path so that angle keeps changing, then drop flares when they are within 2 km.'),
-        el('p', { class: 'lede' }, 'Launchers need to see you. Below the ridgeline, they cannot.'))),
+        el('p', { class: 'lede' }, 'Launchers need to see you. Below the ridgeline, they cannot.'),
+        el('p', { class: 'lede' }, `Ash flies with you, on either side or out in front, and fights whoever you are not fighting. Ash takes damage like you do and can be shot down, so help when the display says badly hit. ${pads.inUse ? pads.label('order') : 'G'} gives orders: attack your target, stay close and watch your tail, or fight freely.`))),
     el('div', { class: 'menu' }, act('Manoeuvres', () => tricks(help)), act('Back', menu, true))));
 }
 
@@ -242,7 +299,7 @@ async function briefing(index) {
 function campaign() {
   state = 'menu';
   show(el('div', { class: 'screen' },
-    el('div', {}, el('h2', {}, 'Campaign'), el('p', { class: 'lede' }, 'Six missions over four maps. Finish one to open the next.')),
+    el('div', {}, el('h2', {}, 'Campaign'), el('p', { class: 'lede' }, 'Seven missions over four maps. Finish one to open the next.')),
     el('ol', { class: 'missions' }, MISSIONS.map((m, i) => {
       const open = i <= settings.open;
       return el('li', {}, el('button', { class: i === settings.open ? 'mission main' : 'mission', disabled: !open, onclick: () => briefing(i) }, el('b', {}, m.title), el('span', {}, open ? `${mapName(m.map)}. ${m.objective}` : `${mapName(m.map)}. Not yet open.`)));
@@ -291,7 +348,7 @@ function demoFlight(dt) { // the menu backdrop cruises the valley on autopilot
 function updateAlerts() {
   const p = world.player, m = world.incomingFor(p, 5000);
   alerts.missile = Boolean(m); alerts.missileRange = m ? m.pos.distanceTo(p.pos) : 0;
-  alerts.simple = input.simple;
+  alerts.simple = input.simple; alerts.pad = pads.inUse;
   alerts.tracking = Boolean(world.samTracking);
   alerts.pullUp = false;
   const sea = overWater(p.pos.x, p.pos.z) && overWater(p.pos.x + p.vel.x * 2.8, p.pos.z + p.vel.z * 2.8); // skimming the sea is allowed
@@ -325,10 +382,12 @@ function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000)); last = now;
   if (state === 'loading' || !world) return;
+  if (state !== 'playing') menuPad(dt);
+  if (state === 'loading') return;
   if (state === 'paused' || state === 'over') return;
   const mode = advance(dt);
   if (state === 'menu') stage.render(dt, menuLook, 'menu', 6);
-  else { stage.render(dt, input.look, mode ?? view, 4); hud.draw(dt, world, stage.camera, { alerts, mode, input, paused: state !== 'playing' }); }
+  else { stage.glance = input.glance; stage.render(dt, input.look, mode ?? view, 4); hud.draw(dt, world, stage.camera, { alerts, mode, input, paused: state !== 'playing' }); }
 }
 
 document.addEventListener('pointerlockchange', () => { if (!input.locked && state === 'playing' && settings.mouse && world.player.alive) pause(); });

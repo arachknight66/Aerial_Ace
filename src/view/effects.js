@@ -75,27 +75,28 @@ export class Particles {
     const v = new THREE.Vector3();
     const V = (s, up = 0) => v.set(rnd(s), rnd(s) + up, rnd(s));
     const zero = new THREE.Vector3();
-    if (!close) this.add(pos, zero, { life: 0.16, size: 70 * size, grow: 260, color: [2.6, 1.9, 1.2], fire: 1 });
-    for (let i = 0; i < 16 * size; i++) this.add(pos, V(42 * size, ground ? 25 : 0), { life: 0.5 + Math.random() * 0.7, size: 10 * size, grow: 24 * size, color: [2.4, 0.95, 0.26], fire: 1, drag: 2 });
-    for (let i = 0; i < 18 * size; i++) this.add(pos, V(24 * size, ground ? 22 : 4), { life: 2 + Math.random() * 3.5, size: 14 * size, grow: 10 * size, color: [0.1, 0.09, 0.085], alpha: 0.85, drag: 1.1, rise: 4 });
-    for (let i = 0; i < (close ? 7 : 22); i++) this.add(pos, V(130, ground ? 70 : 10), { life: 0.6 + Math.random() * 1.1, size: 2.4, color: [6, 3, 1], fire: 1, drag: 0.5, rise: -30 });
+    if (!close) this.add(pos, zero, { life: 0.16, size: 34 * size, grow: 130, color: [2.6, 1.9, 1.2], fire: 1 });
+    for (let i = 0; i < 16 * size; i++) this.add(pos, V(26 * size, ground ? 17 : 0), { life: 0.5 + Math.random() * 0.7, size: 6 * size, grow: 14 * size, color: [2.4, 0.95, 0.26], fire: 1, drag: 2 });
+    for (let i = 0; i < 18 * size; i++) this.add(pos, V(15 * size, ground ? 15 : 3), { life: 2 + Math.random() * 3.5, size: 8 * size, grow: 6.5 * size, color: [0.1, 0.09, 0.085], alpha: 0.85, drag: 1.1, rise: 4 });
+    for (let i = 0; i < (close ? 7 : 22); i++) this.add(pos, V(130, ground ? 70 : 10), { life: 0.6 + Math.random() * 1.1, size: 1.3, color: [6, 3, 1], fire: 1, drag: 0.5, rise: -30 });
   }
 }
 
 /** Camera-facing ribbon for wingtip vortices. */
 export class Ribbon {
-  constructor(scene, { length = 44, width = 0.5 } = {}) {
+  constructor(scene, { length = 44, width = 0.2 } = {}) {
     this.scene = scene; this.length = length; this.width = width; this.pts = [];
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(length * 6), 3).setUsage(THREE.DynamicDrawUsage));
     g.setAttribute('alpha', new THREE.BufferAttribute(new Float32Array(length * 2), 1).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('edge', new THREE.BufferAttribute(Float32Array.from({ length: length * 2 }, (_, i) => (i % 2 ? 1 : -1)), 1));
     const idx = [];
     for (let i = 0; i < length - 1; i++) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 2, i * 2 + 1, i * 2 + 3);
     g.setIndex(idx);
     this.mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, side: THREE.DoubleSide,
-      vertexShader: 'attribute float alpha; varying float vA; void main(){ vA = alpha * smoothstep(20.0, 110.0, distance(position, cameraPosition)); gl_Position = projectionMatrix * viewMatrix * vec4(position,1.0); }',
-      fragmentShader: `varying float vA; void main(){ gl_FragColor = vec4(vec3(0.95), vA);
+      vertexShader: 'attribute float alpha, edge; varying float vA, vE; void main(){ vE = edge; vA = alpha * smoothstep(20.0, 110.0, distance(position, cameraPosition)); gl_Position = projectionMatrix * viewMatrix * vec4(position,1.0); }',
+      fragmentShader: `varying float vA, vE; void main(){ gl_FragColor = vec4(vec3(0.95), vA * (1.0 - vE * vE)); // a thin core with soft sides
           #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { shared, SKY_FN } from './atmosphere.js';
+import { MAP, noise } from '../sim/terrain.js';
 
 // Ray-marched water vapour. Two things condense in this sky: the cloud deck, and
 // air that a jet has just expanded (over a hard-working wing, or behind the shock
@@ -185,22 +186,23 @@ export class WorldPass extends Pass {
   }
 }
 
-const HALF = new THREE.Vector3(9.5, 5, 13);
+const HALF = new THREE.Vector3(10, 7.5, 12);
 
 /**
  * Condensation around one jet, marched in its own frame. Air expanding over a
- * loaded wing cools below its dew point; near Mach 1 the same happens in a cone
- * that ends sharply at the shock.
+ * loaded wing cools below its dew point. Near Mach 1 the whole flow round the jet
+ * expands until a shock recompresses it: water condenses wherever the cooling beats
+ * the dryness of the air, so the cloud swells backwards and stops dead at the shock.
  */
 export class JetVapour {
   constructor(pass) {
     this.pass = pass;
-    this.u = { ...pass.u, uLift: { value: 0 }, uCone: { value: 0 }, uFlow: { value: 0 }, uInv: { value: new THREE.Matrix4() }, uSunLocal: { value: new THREE.Vector3() } };
+    this.u = { ...pass.u, uLift: { value: 0 }, uCone: { value: 0 }, uShock: { value: 3 }, uFlow: { value: 0 }, uInv: { value: new THREE.Matrix4() }, uSunLocal: { value: new THREE.Vector3() } };
     this.mesh = new THREE.Mesh(new THREE.BoxGeometry(HALF.x * 2, HALF.y * 2, HALF.z * 2), new THREE.ShaderMaterial({
       uniforms: this.u, transparent: true, depthWrite: false, depthTest: false, side: THREE.BackSide,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
       vertexShader: 'varying vec3 vL; void main(){ vL = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-      fragmentShader: `precision highp sampler3D; varying vec3 vL; uniform sampler2D uDepth; uniform sampler3D uNoise; uniform mat4 uInvProj, uInv; uniform vec3 uCam, uSunLocal; uniform vec2 uSize; uniform float uLift, uCone, uFlow; ${SKY_FN} ${PHASE}
+      fragmentShader: `precision highp sampler3D; varying vec3 vL; uniform sampler2D uDepth; uniform sampler3D uNoise; uniform mat4 uInvProj, uInv; uniform vec3 uCam, uSunLocal; uniform vec2 uSize; uniform float uLift, uCone, uFlow, uShock; ${SKY_FN} ${PHASE}
         const vec3 B = vec3(${HALF.x.toFixed(1)}, ${HALF.y.toFixed(1)}, ${HALF.z.toFixed(1)});
         float density(vec3 p) {
           float x = abs(p.x), d = 0.0; vec3 q = vec3(p.xy, p.z - uFlow);
@@ -214,8 +216,15 @@ export class JetVapour {
             d += (sheet * 0.75 * smoothstep(0.3, 0.75, n + 0.12 * uLift) + vortex * 1.5 * smoothstep(0.2, 0.6, n + 0.2 * uLift)) * uLift;
           }
           if (uCone > 0.0) {
-            float s = (p.z + 3.6) / 5.4, r = length(vec2(p.x * 0.72, p.y)), R = 0.9 + 3.3 * pow(clamp(s, 0.0, 1.0), 0.8);
-            d += uCone * smoothstep(0.0, 0.25, s) * smoothstep(1.0, 0.965, s) * exp(-pow((r - R) / (0.32 + 0.5 * s), 2.0)) * (0.55 + 0.8 * n) * 1.5;
+            // Cooling falls off away from the jet and builds towards the shock; cloud is what exceeds the dew-point deficit.
+            vec3 k = vec3(p.x * 0.8, (p.y - 0.2) * 1.08, 0.0); float r = length(k), ang = atan(k.y, k.x);
+            float streak = texture(uNoise, vec3(cos(ang) * 0.42, sin(ang) * 0.42, (p.z - uFlow) / 34.0) + r * 0.012).g, puff = texture(uNoise, q / vec3(7.0, 7.0, 17.0)).r;
+            float ahead = uShock - 0.018 * r * r + (streak - 0.5) * 0.7 - p.z;               // metres in front of the shock
+            float cool = exp(-r / 5.8) * pow(clamp(1.0 - ahead / (8.0 + r * 0.3), 0.0, 1.0), 1.25) * (0.72 + 0.62 * puff);
+            float over = cool - mix(0.8, 0.2, uCone);
+            d += smoothstep(0.0, 0.42, over) * smoothstep(0.0, 0.45, ahead) * (0.25 + 0.95 * streak) * 0.42;
+            float hood = uShock - 5.2 - 0.3 * (p.y - 1.0) - p.z;                             // a second, small one behind the canopy
+            d += uCone * 0.3 * smoothstep(0.0, 0.3, hood) * smoothstep(2.1, 0.4, hood) * smoothstep(0.7, 1.0, p.y) * smoothstep(2.3, 1.1, length(vec2(p.x * 1.5, p.y))) * (0.4 + puff);
           }
           return d;
         }
@@ -224,9 +233,9 @@ export class JetVapour {
           vec3 a = (-B - o) * inv, b = (B - o) * inv, lo = min(a, b), hi = max(a, b); float t0 = max(max(lo.x, lo.y), max(lo.z, 0.0)), t1 = min(hi.x, min(hi.y, hi.z));
           vec2 uv = gl_FragCoord.xy / uSize; vec4 v = uInvProj * vec4(uv * 2.0 - 1.0, texture2D(uDepth, uv).r * 2.0 - 1.0, 1.0);
           t1 = min(t1, length(v.xyz / v.w) * length(mat3(uInv) * vec3(1.0, 0.0, 0.0))); if (t1 <= t0) discard;
-          float dt = (t1 - t0) / 40.0, t = t0 + dt * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))), T = 1.0; vec3 L = vec3(0.0);
+          float dt = (t1 - t0) / 48.0, t = t0 + dt * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))), T = 1.0; vec3 L = vec3(0.0);
           float phase = 0.45 + 0.55 * min(3.0, hg(dot(dir, uSunLocal), 0.55) * 12.566);
-          for (int i = 0; i < 40; i++) { vec3 p = o + dir * t; float s = density(p);
+          for (int i = 0; i < 48; i++) { vec3 p = o + dir * t; float s = density(p);
             if (s > 0.01) { float tau = (density(p + uSunLocal * 0.45) + density(p + uSunLocal * 1.1)) * 0.6; float e = exp(-s * 0.75 * dt), w = T * (1.0 - e);
               L += w * (uSunLight * exp(-tau) * phase + uFill * 1.1); T *= e; if (T < 0.02) break; } t += dt; }
           gl_FragColor = vec4(L, 1.0 - T); }`,
@@ -235,14 +244,18 @@ export class JetVapour {
     pass.volumes.add(this.mesh);
   }
 
-  update(ac, dt, scale) {
-    const humid = Math.exp(-Math.max(0, ac.pos.y - 200) / 2600), ease = 1 - Math.exp(-dt * 5);
+  update(ac, dt) {
+    const humid = Math.exp(-Math.max(0, ac.pos.y - 200) / 2600) * (MAP.dry ? 0.35 : 1), ease = 1 - Math.exp(-dt * 5);
     const lift = Math.min(1, Math.max(0, (Math.abs(ac.load) - 4.6) / 3.6)) * (0.45 + 0.55 * humid);
-    const cone = Math.exp(-(((ac.mach - 0.97) / 0.028) ** 2)) * humid * (ac.controls.burner ? 1 : 0.5);
-    this.u.uLift.value += (lift - this.u.uLift.value) * ease; this.u.uCone.value += (cone - this.u.uCone.value) * ease;
+    // The Mach window is narrow and the air is patchy, so the cloud flashes on for a second or two and is gone.
+    const moist = Math.min(1, Math.max(0, (noise(ac.pos.x / 700 + 31, ac.pos.z / 700) - 0.34) / 0.3)), near = Math.exp(-(((ac.mach - 0.968) / 0.016) ** 2));
+    this.age = (this.age ?? 0) + dt;
+    const cone = near * humid * moist * (0.86 + 0.14 * Math.sin(this.age * 23) * Math.sin(this.age * 9.1));
+    this.u.uShock.value = 1.6 + 2.6 * Math.min(1, Math.max(0, (ac.mach - 0.94) / 0.05)); // the shock walks aft as the jet speeds up
+    this.u.uLift.value += (lift - this.u.uLift.value) * ease; this.u.uCone.value += (cone - this.u.uCone.value) * (1 - Math.exp(-dt * 9));
     this.u.uFlow.value = (this.u.uFlow.value + ac.speed * 0.35 * dt) % (9 * 37);
     this.mesh.visible = ac.alive && (this.u.uLift.value > 0.03 || this.u.uCone.value > 0.03);
-    this.mesh.position.copy(ac.pos); this.mesh.quaternion.copy(ac.quat); this.mesh.scale.setScalar(scale); this.mesh.updateMatrixWorld();
+    this.mesh.position.copy(ac.pos); this.mesh.quaternion.copy(ac.quat); this.mesh.updateMatrixWorld();
     this.u.uInv.value.copy(this.mesh.matrixWorld).invert();
     this.u.uSunLocal.value.copy(shared.uSunDir.value).applyQuaternion(ac.quat.clone().invert());
   }

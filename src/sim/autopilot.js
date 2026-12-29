@@ -58,7 +58,9 @@ export function flyToward(ac, direction, { path = 0 } = {}) {
   const fine = 0.012, coarse = turn - fine * Math.tanh(turn / fine);
   const most = ac.params.gMax * ac.boost * G;
   const lift = clamp(V * 1.5 * (wantClimb - climb), -3.2 * G, most) + G * Math.cos(climb);
-  const side = clamp(V * 0.95 * coarse * Math.cos(climb), -most, most);
+  let side = clamp(V * 0.95 * coarse * Math.cos(climb), -most, most);
+  // Pushing the nose down while banked for a small turn cancels out: no lift, no turn, and the jet hangs on its side.
+  side *= clamp(lift / G + Math.abs(side) / (2.5 * G), 0, 1); // so level the wings and drop the nose first, unless the turn is a hard one
   const wantBank = Math.atan2(side, Math.max(lift, 0.8 * G - 0.3 * Math.max(0, Math.abs(side) - G)));
 
   const swing = wrap(wantBank - bank);

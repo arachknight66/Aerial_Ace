@@ -9,7 +9,6 @@ import { Surfaces } from '../sim/surfaces.js';
 
 const V = (a) => new THREE.Vector3(...a);
 const lerp = (a, b, t) => a + (b - a) * t;
-const SCALE = 1.25; // slightly over life size so shapes read at dogfight ranges
 
 // ------------------------------------------------------------------ geometry
 
@@ -218,7 +217,10 @@ function panelWing(k, regions, w, { spars = [0.18, 0.42, 0.74], ribs = [0.16, 0.
   }
 }
 
-function paintHeron(width) {
+/** Two of these fly: Ember's in amber, and Ash's in pale blue so the two are never confused. */
+const HERONS = { player: { flash: '#d8902c', number: '207', name: 'EMBER' }, wingman: { flash: '#5fb4d8', number: '212', name: 'ASH' } };
+
+function paintHeron(width, { flash, number, name }) {
   const k = new Skin(width), all = ['top', 'bottom', 'left', 'right'], TB = ['top', 'bottom'], LR = ['left', 'right'];
   const block = [[-11, -8], [11, -8], [11, 8], [-11, 8]];
   k.fill(['top', 'left', 'right'], block, { color: '#7b8791', rough: 0.52 });
@@ -252,7 +254,7 @@ function paintHeron(width) {
   for (let i = 0; i < 26; i++) { const s = 0.1 + r() * 0.72, c = 0.22 + r() * 0.42, sd = r() < 0.5 ? -1 : 1, [q] = planform(HERON.wing, [s, s], [c, c]); k.hatch(TB, q[0], q[1] * sd, 0.2 + r() * 0.4, 0.12 + r() * 0.2); }
 
   // Squadron colour: tips, fin caps, one spine flash.
-  const amber = { color: '#d8902c', rough: 0.36 };
+  const amber = { color: flash, rough: 0.36 };
   for (const f of [(p) => p, flip]) { k.fill(TB, f(planform(HERON.wing, [0.93, 1])), amber); k.fill(TB, f(planform(HERON.tail, [0.9, 1])), amber); }
   k.fill(LR, planform(HERON.fin, [0.84, 1], [0, 1], 1), amber); k.fill(LR, planform(HERON.fin, [0.78, 0.81], [0, 1], 1), { color: '#1c2024' });
   // Moving panels are a shade darker, with a bright trailing edge, so their motion reads from the chase camera.
@@ -268,11 +270,11 @@ function paintHeron(width) {
   k.blob(['left'], -2.6, 0.55, 0.9, 0.12, '#1c1a18', 0.6);
 
   // Markings.
-  for (const [reg, z, a, s] of [['left', 5.55, 1.75, 1], ['right', 5.55, 1.75, 1]]) { emblem(k, reg, z, a, 0.36 * s); k.text(reg, '207', z + 0.35, a - 0.75, 0.46, '#20262b', { alpha: 0.9 }); }
+  for (const [reg, z, a, s] of [['left', 5.55, 1.75, 1], ['right', 5.55, 1.75, 1]]) { emblem(k, reg, z, a, 0.36 * s); k.text(reg, number, z + 0.35, a - 0.75, 0.46, '#20262b', { alpha: 0.9 }); }
   for (const s of [1, -1]) emblem(k, 'top', 2.4, 3.9 * s, 0.55);
   emblem(k, 'bottom', 2.4, 3.9, 0.55);
-  k.text('left', '207', -6.3, -0.2, 0.3, '#20262b'); k.text('right', '207', -6.3, -0.2, 0.3, '#20262b');
-  k.text('left', 'EMBER', -5.2, -0.2, 0.15, '#20262b'); k.text('right', 'EMBER', -5.2, -0.2, 0.13, '#20262b');
+  k.text('left', number, -6.3, -0.2, 0.3, '#20262b'); k.text('right', number, -6.3, -0.2, 0.3, '#20262b');
+  k.text('left', name, -5.2, -0.2, 0.15, '#20262b'); k.text('right', name, -5.2, -0.2, 0.13, '#20262b');
   for (const reg of LR) { k.fill([reg], [[-4.5, -0.3], [-4.26, -0.3], [-4.38, -0.08]], { color: '#b5302a' }); k.text(reg, 'RESCUE', -4.02, -0.2, 0.09, '#d9c23a'); k.text(reg, 'DANGER', -3.05, -0.12, 0.13, '#b5302a'); }
   for (const s of [1, -1]) for (const [a, c] of [[0.05, 0.13], [0.05, 0.77]]) {
     const [p] = planform(HERON.wing, [a, a], [c, c]), [q] = planform(HERON.wing, [0.9, 0.9], [c, c]);
@@ -320,8 +322,9 @@ const FORE = new THREE.Vector3(0, 0, 1);
 
 const hingeAt = (w, s, c) => new THREE.Vector3(lerp(w.le0[0], w.le1[0], s), lerp(w.le0[1], w.le1[1], s), lerp(w.le0[2], w.le1[2], s) + c * lerp(w.ch0, w.ch1, s));
 
-function buildHeron(quality) {
-  const skin = paintHeron(quality === 'high' ? 4096 : 2048), maps = skin.finish();
+function buildHeron(quality, livery) {
+  // The wingman is never as close to the camera, so half the texture size is plenty and saves a lot of graphics memory.
+  const skin = paintHeron((quality === 'high' ? 4096 : 2048) / (livery === HERONS.player ? 1 : 2), livery), maps = skin.finish();
   const paint = new THREE.MeshStandardMaterial({ ...maps, roughness: 1, metalness: 1, aoMapIntensity: 0.9 });
   const M = materials(), root = new THREE.Group(), fixed = [], fixed2 = [], dark = [], metal = [], cloth = [];
   const W = HERON.wing, X = HERON.engineX, neg = (v) => v.clone().setX(-v.x);
@@ -462,7 +465,7 @@ function buildHeron(quality) {
 
   // --- stores: the missiles you can see are the ones you have left
   const stores = [];
-  const hang = (x, y, z) => { const m = buildMissile(); m.position.set(x, y, z); m.rotation.z = Math.PI / 4; m.scale.setScalar(1.05); root.add(m); stores.push(m); };
+  const hang = (x, y, z) => { const m = buildMissile(); m.position.set(x, y, z); m.rotation.z = Math.PI / 4; root.add(m); stores.push(m); };
   hang(6.62, -0.1, 3.1); hang(-6.62, -0.1, 3.1);
   for (const x of [3.0, -3.0, 4.5, -4.5]) hang(x, -0.62, lerp(-2.1, 2.55, (Math.abs(x) - 1.62) / 4.73) + 1.7);
 
@@ -580,16 +583,15 @@ const cache = new Map();
 /** Paint and build every aircraft once, so nothing hitches mid-fight. */
 export function prepareJets(quality) {
   cache.clear();
-  cache.set('player', buildHeron(quality));
+  for (const kind of ['player', 'wingman']) cache.set(kind, buildHeron(quality, HERONS[kind]));
   for (const kind of ['fighter', 'ace']) cache.set(kind, shrikeTemplate(kind, quality));
 }
 
 export function buildJet(kind) {
   if (!cache.size) prepareJets('high');
-  const group = new THREE.Group(), model = kind === 'player' ? cache.get('player') : instanceShrike(cache.get(kind));
+  const group = new THREE.Group(), model = kind in HERONS ? cache.get(kind) : instanceShrike(cache.get(kind));
   group.add(model);
-  group.scale.setScalar(SCALE);
   if (kind === 'player') model.traverse((o) => { if (o.isMesh && !o.material.transparent) o.castShadow = o.receiveShadow = true; });
-  group.userData = { flame: model.userData.flame, animate: model.userData.animate, model, wingtip: model.userData.wingtip.map((v) => v * SCALE) };
+  group.userData = { flame: model.userData.flame, animate: model.userData.animate, model, wingtip: model.userData.wingtip };
   return group;
 }

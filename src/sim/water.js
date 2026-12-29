@@ -4,8 +4,8 @@ import { heightAt } from './terrain.js';
 // A jet skimming the sea. Ground effect makes the last few metres springy, a wing
 // that dips in is dragged and pushed back up, and only a real dive breaks the jet.
 
-export const WINGTIP = [8.06, -0.12, 5.4]; // the player's, in body axes
-const CUSHION = 5, tip = new Vector3();
+export const WINGTIP = [6.45, -0.1, 4.3]; // the player's, in body axes
+const CUSHION = 4, tip = new Vector3();
 
 export const overWater = (x, z) => heightAt(x, z) < -0.5;
 

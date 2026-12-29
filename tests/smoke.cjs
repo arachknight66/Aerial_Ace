@@ -112,7 +112,7 @@ const assert = require('node:assert');
       assert.ok(tall > 1.8 && tall < 3.2, `significant wave height ${tall}`);
     }
   }
-  ok('ocean of the right height, forest, towns, clouds: every graphics setting draws');
+  ok('ocean of the right height, forest, clouds: every graphics setting draws');
 
   assert.deepEqual(errors, []); assert.deepEqual(external, []);
   ok('no console errors, no network requests');

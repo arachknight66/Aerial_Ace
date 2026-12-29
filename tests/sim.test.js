@@ -5,9 +5,8 @@ import { Aircraft, liftCoefficient, FIGHTER, G } from '../src/sim/flight.js';
 import { steerToward } from '../src/sim/autopilot.js';
 import { leadPoint, MUZZLE } from '../src/sim/ballistics.js';
 import { heightAt, lineOfSight, setMap, valleyCenter, CORRIDOR_END } from '../src/sim/terrain.js';
-import { TOWNS, surfaceAt } from '../src/sim/terrain.js';
+import { surfaceAt } from '../src/sim/terrain.js';
 import { erosionAt, flowAt } from '../src/sim/erosion.js';
-import { buildTown } from '../src/sim/town.js';
 import { transmittance, scatter } from '../src/view/sky.js';
 import { TILES, amplitudes, jonswap } from '../src/view/ocean.js';
 import { World } from '../src/sim/world.js';
@@ -84,7 +83,7 @@ test('every map has a flyable valley from end to end, and every target stands in
     setMap(m.map);
     for (const [i, q] of m.sectors.entries()) {
       assert.ok(i === 0 || q.start > m.sectors[i - 1].start);
-      if (q.goal === 'destroy') assert.ok(q.ground.some((g) => g.mark));
+      if (q.goal === 'destroy' || q.goal === 'scan') assert.ok(q.ground.some((g) => g.mark));
       for (const g of q.ground) {
         const at = place(g); assert.ok(at.s > 0 && at.s < CORRIDOR_END, `${m.id} ${g.kind}`);
         const wet = heightAt(at.x, -at.s) < 0, afloat = g.kind === 'ship' || g.kind === 'cruiser';
@@ -157,7 +156,7 @@ test('the valley stays open from coast to coast and hides the player from the ri
 
 test('missiles kill a target that flies straight', () => {
   const w = new World({ rng: seeded(3) });
-  w.spawnFighters({ count: 1, ahead: 2500, alt: 900 });
+  w.spawnFighters({ count: 1, ahead: 2500, alt: 900 }); w.wing = null;
   const e = w.enemies[0];
   e.pilot.step = () => {};
   w.launch(w.player, e, 'player');
@@ -200,7 +199,7 @@ for (const [difficulty, tries] of [['cadet', 14], ['pilot', 40]]) for (const [mi
   });
 }
 
-test('rain carves the land without flooding, spiking or touching the towns', () => {
+test('rain carves the land without flooding or spiking', () => {
   setMap('coast');
   heightAt(0, -1000);
   let cut = 0, wet = 0, n = 0;
@@ -210,24 +209,14 @@ test('rain carves the land without flooding, spiking or touching the towns', () 
     cut += d < -5; wet += f > 0.6;
   }
   assert.ok(cut / n > 0.05, `carved ${cut / n}`); assert.ok(wet > 0 && wet / n < 0.6, `streams ${wet / n}`);
-  for (const t of TOWNS) for (const [x, z] of [[0, 0], [300, 300], [-380, 200]]) assert.ok(Math.abs(heightAt(t.x + x, -t.s + z) - t.height) < 0.01);
 });
 
-test('wave function collapse only ever joins edges that match', () => {
-  const meets = { road: ['road'], kerb: ['front'], front: ['kerb'], back: ['back', 'green'], green: ['green', 'back'] };
-  for (let seed = 1; seed <= 25; seed++) {
-    const { cells, size } = buildTown(seed);
-    for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
-      const c = cells[j][i];
-      if (i + 1 < size) assert.ok(meets[c.edges[1]].includes(cells[j][i + 1].edges[3]), `seed ${seed} ${i},${j}`);
-      if (j + 1 < size) assert.ok(meets[c.edges[2]].includes(cells[j + 1][i].edges[0]), `seed ${seed} ${i},${j}`);
-    }
+test('no map has buildings on it: what you can hit is the ground or the sea', () => {
+  for (const id of Object.keys(MAPS)) {
+    setMap(id); assert.ok(!MAPS[id].towns);
+    for (let s = 2000; s < 48000; s += 1700) for (const x of [-900, 0, 700]) assert.equal(surfaceAt(x, -s), Math.max(0, heightAt(x, -s)));
   }
-});
-
-test('you can hit a tower', () => {
-  const t = TOWNS[0], tower = t.plan.cells.flat().flatMap((c) => c.boxes).find((q) => q.tower);
-  assert.ok(surfaceAt(t.x + tower.x, -t.s + tower.z) > t.height + 30);
+  setMap('coast');
 });
 
 test('air reddens a low sun and leaves the sky overhead blue', () => {
@@ -256,10 +245,11 @@ test('simple targeting picks the jet ahead, and a missile needs a lock', () => {
 test('enemies stay out of the ground while they fight', () => {
   let crashes = 0;
   for (let seed = 1; seed <= 6; seed++) {
+    let foes = 0;
     const world = new World({ difficulty: 'pilot', rng: seeded(seed), sector: 2 }), bot = new Bot(), kill = world.kill;
     world.kill = function (e, by) { crashes += e !== this.player && by === 'terrain'; return kill.call(this, e, by); };
-    for (let t = 0; t < 40 && world.status === 'flying'; t += DT) { world.player.hp = 100; world.step(DT, bot.fly(world, DT)); }
-    assert.ok(world.enemies.length > 0);
+    for (let t = 0; t < 40 && world.status === 'flying'; t += DT) { world.player.hp = 100; world.step(DT, bot.fly(world, DT)); foes = Math.max(foes, world.enemies.length); }
+    assert.ok(foes > 0);
   }
   assert.ok(crashes <= 1, `${crashes} flew into terrain`);
 });
@@ -297,6 +287,14 @@ test('letting go of the keys levels the wings and holds height and heading', () 
     assert.ok(most(end, (q) => Math.abs(q.bank)) < 1.5, 'wings level');
     assert.ok(most(end, (q) => q.y) - Math.min(...end.map((q) => q.y)) < 2, 'height held');
     assert.ok(most(end, (q) => q.heading) - Math.min(...end.map((q) => q.heading)) < 0.5, 'heading held');
+  }
+});
+
+test('letting go in a climbing turn brings the wings level at once, not after a long hang on one side', () => {
+  for (const hold of [1, 2.5]) for (const side of ['ArrowLeft', 'ArrowRight']) {
+    const { log } = pilot({ keys: { [side]: [0, hold], ArrowUp: [0, hold] }, seconds: hold + 9 });
+    assert.ok(most(log.filter((q) => q.t > hold + 3), (q) => Math.abs(q.bank)) < 20, `${side} for ${hold} s`);
+    assert.ok(most(log.filter((q) => q.t > hold + 8), (q) => Math.abs(q.bank)) < 4, `${side} for ${hold} s, at the end`);
   }
 });
 

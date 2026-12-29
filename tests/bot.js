@@ -1,5 +1,5 @@
 import { Vector3 } from 'three';
-import { steerToward } from '../src/sim/autopilot.js';
+import { flyToward, steerToward } from '../src/sim/autopilot.js';
 import { leadPoint } from '../src/sim/ballistics.js';
 import { surfaceAt, valleyCenter } from '../src/sim/terrain.js';
 
@@ -12,6 +12,7 @@ export class Bot {
     this.shot -= dt; if (this.leaving > 0) this.leaving -= dt;
     this.diving = false;
     const input = {};
+    if (world.watch && !world.watch.alarm) return this.sneak(world, input);
     const foe = world.livingEnemies.sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos))[0];
     const threat = world.incomingFor(p, 1500), mark = this.nextMark(world);
     c.burner = p.speed < 260 ? 1 : 0; c.brake = 0;
@@ -30,7 +31,7 @@ export class Bot {
       const off = g.angleTo(p.forward);
       input.gun = range < 1000 && off < 0.03;
       if (p.lock >= 1 && this.shot <= 0 && range > 500) { input.missile = true; this.shot = 3.5; }
-    } else if (mark) this.strike(world, mark, input);
+    } else if (mark && !mark.spec.archive) this.strike(world, mark, input);
     else if (world.ward?.alive && world.ward.pos.distanceTo(p.pos) > 1500) g.copy(world.ward.pos).sub(p.pos).setY(200).normalize(); // stay with the transport
     else {
       const s = (world.goalMet() || world.mission?.sectors[world.sector].goal !== 'hold' ? world.progress : 26000) + 1600, x = valleyCenter(s);
@@ -48,9 +49,24 @@ export class Bot {
     return input;
   }
 
+  /** Quiet missions: hug the ground along the valley, look at each archive on the way past, never touch the burner. */
+  sneak(world, input) {
+    const p = world.player, g = this.goal, c = p.controls, mark = this.nextMark(world), s = world.progress;
+    const near = mark && Math.abs(-mark.pos.z - s) < 1800, light = world.ground.filter((g) => g.kind === 'lamp' && -g.pos.z > s - 200 && -g.pos.z < s + 2200)[0];
+    let x = near ? mark.pos.x + Math.sign(valleyCenter(s) - mark.pos.x) * 140 : valleyCenter(s + 900);
+    if (!near && light) x -= Math.sign(light.pos.x - valleyCenter(-light.pos.z)) * 300; // the far side of the canyon from a light
+    c.burner = 0; c.brake = 0; c.throttle = 1;
+    let climb = -0.35; // the steepest slope that clears the ground ahead by 70 m
+    for (const t of [0.8, 1.5, 2.5, 3.5]) climb = Math.max(climb, (surfaceAt(p.pos.x + p.vel.x * t, p.pos.z + p.vel.z * t) + 70 - p.pos.y) / (p.speed * t));
+    const back = mark && -mark.pos.z < s - 300 ? -1 : 1;
+    g.set((x - p.pos.x) / 900, 0, -back).normalize().setY(Math.min(0.6, climb));
+    flyToward(p, g, { path: 1 });
+    return input;
+  }
+
   nextMark(world) {
     const p = world.player;
-    return world.ground.filter((g) => g.mark && g.alive && g.sector === world.sector).sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos))[0];
+    return world.ground.filter((g) => g.mark && !g.scanned && g.alive && g.sector === world.sector).sort((a, b) => a.pos.distanceTo(p.pos) - b.pos.distanceTo(p.pos))[0];
   }
 
   /** Attack run: line up from a distance, shoot, pull out, and come round again if it still stands. */

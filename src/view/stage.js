@@ -37,7 +37,7 @@ export class Stage {
     this.camQuat = new THREE.Quaternion(); this.shake = 0; this.glare = 0.5; this.fov = 62;
     this.ambient = new THREE.Color();
 
-    const t = new THREE.BoxGeometry(0.22, 0.22, 1);
+    const t = new THREE.BoxGeometry(0.1, 0.1, 1);
     this.tracers = new THREE.InstancedMesh(t, new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }), MAX_TRACERS);
     this.tracers.layers.set(FX_LAYER); this.tracers.frustumCulled = false; this.tracers.count = 0;
     this.tracers.setColorAt(0, new THREE.Color());
@@ -133,8 +133,9 @@ export class Stage {
       fx.add(e.pos, v.set(rnd(4), 12, rnd(4)), { life: 0.9, size: 4, grow: 14, color: [0.42, 0.37, 0.3], alpha: 0.6, drag: 1.5 });
     } else if (type === 'burning') {
       if (Math.random() < e.dt * 60) {
-        fx.add(e.entity.pos, v.copy(e.entity.vel).multiplyScalar(0.35), { life: 0.5, size: 8, grow: 12, color: [4, 1.5, 0.4], fire: 1 });
-        fx.add(e.entity.pos, v.set(rnd(4), rnd(4), rnd(4)), { life: 4.5, size: 7, grow: 7, color: [0.05, 0.05, 0.05], alpha: 0.8, rise: 1.5 });
+        from.copy(e.entity.pos).addScaledVector(e.entity.vel, -Math.random() * e.dt); // spread along the path, not in clumps
+        fx.add(from, v.copy(e.entity.vel).multiplyScalar(0.7), { life: 0.3, size: 1.8, grow: 5, color: [1.5, 0.55, 0.14], fire: 1 });
+        fx.add(from, v.set(rnd(4), rnd(4), rnd(4)), { life: 4.5, size: 3.5, grow: 4.5, color: [0.05, 0.05, 0.05], alpha: 0.8, rise: 1.5 });
       }
     } else if (type === 'hit' && e.entity === this.world.player) {
       this.shake = Math.max(this.shake, Math.min(1.5, 0.25 + e.amount / 30));
@@ -188,6 +189,8 @@ export class Stage {
 
   jetView(ac) {
     let view = this.views.get(ac.id);
+    if (view && ac.moved) { this.removeView(view); this.views.delete(ac.id); view = null; }
+    ac.moved = false;
     if (!view) {
       const obj = ac.kind === 'courier' ? buildCourier() : buildJet(ac.kind);
       const flame = obj.userData.flame;
@@ -206,7 +209,7 @@ export class Stage {
     obj.userData.animate?.(ac, dt);
     if (this.worldPass) {
       view.vapour ??= new JetVapour(this.worldPass);
-      view.vapour.update(ac, dt, obj.scale.x);
+      view.vapour.update(ac, dt);
       if (!obj.visible) view.vapour.mesh.visible = false; // nose camera sits inside the cloud
     }
     const [tx, ty, tz] = obj.userData.wingtip;
@@ -221,14 +224,14 @@ export class Stage {
     const max = ac.maxHp ?? (ac.kind === 'ace' ? 230 : ac.kind === 'player' ? 100 : 55);
     if (ac.alive && ac.hp < max * 0.5) {
       view.puff += dt * 45;
-      while (view.puff > 1) { view.puff--; this.fx.add(ac.pos, w.copy(ac.vel).multiplyScalar(0.15), { life: 2.4, size: 3, grow: 5, color: [0.09, 0.09, 0.1], alpha: 0.5 }); }
+      while (view.puff > 1) { view.puff--; this.fx.add(ac.pos, w.copy(ac.vel).multiplyScalar(0.15), { life: 2.4, size: 1.6, grow: 3.2, color: [0.09, 0.09, 0.1], alpha: 0.5 }); }
     }
   }
 
   sync(dt) {
     const world = this.world, live = new Set();
-    for (const ac of [world.player, ...(world.ward ? [world.ward] : []), ...world.enemies]) {
-      if (ac.side === 'us' && !ac.alive) continue;
+    for (const ac of [world.player, ...(world.ward ? [world.ward] : []), ...(world.wing ? [world.wing] : []), ...world.enemies]) {
+      if (ac.side === 'us' && !ac.alive && !(ac.kind === 'wingman' && !ac.gone)) continue; // a falling wingman is drawn until it hits
       live.add(ac.id);
       this.syncAircraft(ac, dt);
     }
@@ -239,17 +242,17 @@ export class Stage {
       let view = this.views.get(g.id);
       if (!view) {
         const obj = buildGround(g.kind);
-        obj.position.copy(g.pos); obj.position.y -= g.spec.lift ?? 1.5;
+        obj.position.copy(g.pos); obj.position.y -= g.spec.lift ?? 5; // models stand on the ground
         if (g.kind === 'ship' || g.kind === 'cruiser') obj.rotation.y = g.yaw;
-        if (g.kind === 'hangar') obj.rotation.y = -Math.PI / 2;
         if (g.kind === 'parked') obj.rotation.y = 0.5;
         this.scene.add(obj);
         view = { obj, puff: 0 };
         this.views.set(g.id, view);
       }
       if (view.obj.userData.spinner && g.alive) view.obj.userData.spinner.rotation.y += dt * 1.6;
+      const head = view.obj.userData.head; if (head) { head.rotation.y = -g.aim; head.visible = g.alive; }
       if (!g.alive) {
-        if (!view.dead) { view.dead = true; view.fall = 0; if (!this.falls(g)) view.obj.scale.y = 0.35; view.obj.traverse((o) => { if (o.isMesh) { o.material = o.material.clone(); o.material.color?.setScalar(0.12); } }); }
+        if (!view.dead) { view.dead = true; view.fall = 0; if (!this.falls(g)) view.obj.scale.y = 0.45; view.obj.traverse((o) => { if (o.isMesh) { o.material = o.material.clone(); o.material.color?.setScalar(0.12); } }); }
         if (this.falls(g) && view.fall < 1) { // a mast topples, a ship rolls over and goes down
           view.fall = Math.min(1, view.fall + dt / (g.kind === 'relay' ? 3.2 : 26)); const f = view.fall;
           if (g.kind === 'relay') view.obj.rotation.z = 1.5 * f * f * f; else { view.obj.rotation.z = 0.5 * f; view.obj.rotation.x = 0.12 * f; view.obj.position.y = -g.spec.lift * 1.9 * f * f; }
@@ -257,8 +260,8 @@ export class Stage {
         view.puff += dt * 9;
         while (view.puff > 1) {
           view.puff--;
-          this.fx.add(v.copy(g.pos).add(w.set(rnd(5), 2, rnd(5))), w.set(3, 16, 2), { life: 7, size: 12, grow: 9, color: [0.05, 0.05, 0.055], alpha: 0.75, drag: 0.15 });
-          this.fx.add(v, w.set(rnd(3), 14, rnd(3)), { life: 0.7, size: 11, color: [3.5, 1.2, 0.3], fire: 1 });
+          this.fx.add(v.copy(g.pos).add(w.set(rnd(5), 2, rnd(5))), w.set(3, 16, 2), { life: 7, size: 6, grow: 5.5, color: [0.05, 0.05, 0.055], alpha: 0.75, drag: 0.15 });
+          this.fx.add(v, w.set(rnd(3), 14, rnd(3)), { life: 0.7, size: 5.5, color: [3.5, 1.2, 0.3], fire: 1 });
         }
       }
     }
@@ -269,19 +272,19 @@ export class Stage {
       seen.add(m.id);
       let mesh = this.missiles.get(m.id);
       if (!mesh) {
-        mesh = buildMissile(); mesh.scale.setScalar(1.9);
+        mesh = buildMissile();
         mesh.userData.last = m.pos.clone();
         this.missiles.set(m.id, mesh); this.scene.add(mesh);
       }
       mesh.position.copy(m.pos); mesh.quaternion.setFromUnitVectors(Z, m.dir);
-      const last = mesh.userData.last, gap = last.distanceTo(m.pos), n = Math.min(30, Math.floor(gap / 9));
+      const last = mesh.userData.last, gap = last.distanceTo(m.pos), n = Math.min(40, Math.floor(gap / 6));
       for (let i = 1; i <= n; i++) {
         w.lerpVectors(last, m.pos, i / n);
         const lit = m.age < m.spec.burn;
-        this.fx.add(w, v.set(rnd(1.5), rnd(1.5), rnd(1.5)), { life: lit ? 2.6 : 0.8, size: 2.4, grow: 3.4, color: [0.85, 0.85, 0.87], alpha: lit ? 0.55 : 0.18, drag: 0.3 });
+        this.fx.add(w, v.set(rnd(1.5), rnd(1.5), rnd(1.5)), { life: lit ? 2.6 : 0.8, size: 0.9, grow: 2.2, color: [0.85, 0.85, 0.87], alpha: lit ? 0.55 : 0.18, drag: 0.3 });
       }
       if (n) last.copy(m.pos);
-      if (m.age < m.spec.burn) this.fx.add(v.copy(m.pos).addScaledVector(m.dir, -3), w.copy(m.vel), { life: 0.06, size: 6, color: [7, 4, 1.6], fire: 1 });
+      if (m.age < m.spec.burn) this.fx.add(v.copy(m.pos).addScaledVector(m.dir, -1.8), w.copy(m.vel), { life: 0.06, size: 2.6, color: [7, 4, 1.6], fire: 1 });
     }
     for (const [id, mesh] of this.missiles) if (!seen.has(id)) { this.scene.remove(mesh); this.missiles.delete(id); }
 
@@ -294,7 +297,7 @@ export class Stage {
     const tint = new THREE.Color();
     for (const s of world.bullets) {
       if (k >= MAX_TRACERS) break;
-      const d = s.pos.distanceTo(this.camera.position), fat = 1 + d / 260;
+      const d = s.pos.distanceTo(this.camera.position), fat = 1 + d / 130; // never thinner than about a pixel
       m4.compose(s.pos, q.setFromUnitVectors(Z, v.copy(s.vel).normalize()), w.set(fat, fat, 16 + d * 0.01));
       this.tracers.setMatrixAt(k, m4);
       this.tracers.setColorAt(k++, s.side === 'us' ? tint.setRGB(5, 3.2, 1.1) : tint.setRGB(5.5, 1.1, 0.5));
@@ -311,7 +314,7 @@ export class Stage {
     for (const [id, view] of this.views) {
       if (!view.ribbons) continue;
       const matrix = view.obj.matrixWorld.clone(), d = view.obj.position.distanceTo(this.camera.position);
-      if (view.lastMatrix && d < 1500 && view.obj.visible) list.push({ id, matrix, last: view.lastMatrix, radius: 15, d });
+      if (view.lastMatrix && d < 1500 && view.obj.visible) list.push({ id, matrix, last: view.lastMatrix, radius: 12, d });
       view.lastMatrix = matrix;
     }
     return list.sort((a, b) => a.d - b.d).slice(0, 6);
@@ -333,7 +336,7 @@ export class Stage {
     this.deathT = 0;
     if (mode === 'menu') { // a slow three-quarter view, with the jet right of the text
       cam.fov = 42; cam.setViewOffset(innerWidth, innerHeight, -innerWidth * (innerWidth > 800 ? 0.17 : 0), 0, innerWidth, innerHeight);
-      cam.position.copy(v.set(0, 2, 34).applyQuaternion(look).add(p.pos)); cam.quaternion.copy(look);
+      cam.position.copy(v.set(0, 1.6, 27).applyQuaternion(look).add(p.pos)); cam.quaternion.copy(look);
       cam.updateProjectionMatrix();
       return;
     }
@@ -344,12 +347,17 @@ export class Stage {
       m4.lookAt(p.pos, p.target.pos, w.set(0, 1, 0)); q.setFromRotationMatrix(m4);
       this.camQuat.copy(q);
     }
+    if (this.glance?.x || this.glance?.y || this.turned) { // the right stick looks round; let go and the view swings back
+      const g = (this.turned ??= { x: 0, y: 0 }), k = 1 - Math.exp(-dt * 7); g.x += ((this.glance?.x ?? 0) * 2.6 - g.x) * k; g.y += ((this.glance?.y ?? 0) * 0.9 - g.y) * k;
+      q.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(-g.y, -g.x, 0, 'YXZ')));
+      if (Math.abs(g.x) + Math.abs(g.y) < 0.002) this.turned = null;
+    }
     if (mode === 'back') q.multiply(new THREE.Quaternion().setFromAxisAngle(w.set(0, 1, 0), Math.PI));
     if (view) view.obj.visible = !nose;
-    if (nose) v.set(0, 1.4, -9).applyQuaternion(p.quat).add(p.pos);
+    if (nose) v.set(0, 1.1, -7.2).applyQuaternion(p.quat).add(p.pos);
     else {
-      const pull = 28 + Math.min(6, Math.max(0, (p.spool - 0.9) * 7));
-      v.set(0, 7.4, pull).applyQuaternion(q).add(p.pos);
+      const pull = 22.4 + Math.min(4.8, Math.max(0, (p.spool - 0.9) * 5.6));
+      v.set(0, 5.9, pull).applyQuaternion(q).add(p.pos);
       v.y = Math.max(v.y, surfaceAt(v.x, v.z) + 4);
     }
     this.shake = Math.max(0, this.shake - dt * 1.8);

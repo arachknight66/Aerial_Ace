@@ -13,6 +13,7 @@ export const shared = {
   uSH: { value: Array.from({ length: 9 }, () => new THREE.Vector3()) },
   uSkyLut: { value: null },
   uTime: { value: 0 },
+  uStars: { value: 0 }, // 1 on a night mission
   uFog: { value: 0.00006 },
   uWeather: { value: null }, // cloud coverage, tiling every 23 km
   uCloudShade: { value: 0 },

@@ -48,6 +48,13 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 label.row { display: flex; align-items: center; justify-content: space-between; gap: 36px; width: min(420px, 100%); padding: 8px 0; }
 input[type=range] { width: 180px; accent-color: var(--amber); }
 input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--amber); }
+.binds { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 2px 36px; max-width: 860px; margin: 18px 0 8px; }
+.bind { display: flex; justify-content: space-between; gap: 20px; padding: 7px 12px; margin-left: -12px; }
+.bind b { color: var(--amber); font: 14px/1.7 "B612 Mono", monospace; }
+.bind:not(:disabled):hover, .bind.on { background: rgba(255, 196, 107, .14); }
+.bind:disabled { cursor: default; opacity: .5; }
+.pad :focus { outline: 2px solid var(--amber); outline-offset: 4px; }
+.pad { cursor: none; }
 .bar { width: min(420px, 100%); height: 3px; background: rgba(255, 255, 255, .18); margin-top: 20px; }
 .bar i { display: block; height: 100%; width: 0; background: var(--amber); }
 .note { color: var(--dim); font-size: 14px; max-width: 60ch; }
