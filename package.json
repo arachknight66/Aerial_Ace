@@ -2,6 +2,7 @@
   "name": "aerial-ace",
   "version": "1.0.0",
   "private": true,
+  "license": "MIT",
   "description": "Offline fighter jet combat game: fly through enemy territory and win the dogfights.",
   "type": "module",
   "scripts": {
